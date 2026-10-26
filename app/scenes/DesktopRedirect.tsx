@@ -3,6 +3,7 @@ import styled from "styled-components";
 import Flex from "~/components/Flex";
 import useQuery from "~/hooks/useQuery";
 import Desktop from "~/utils/Desktop";
+import { clearPendingEmailSignin } from "~/utils/emailSignin";
 import { SigningIn } from "./Login/components/SigningIn";
 
 const DesktopRedirect = () => {
@@ -11,6 +12,7 @@ const DesktopRedirect = () => {
 
   useEffect(() => {
     if (token) {
+      clearPendingEmailSignin();
       window.open(
         `${Desktop.protocol}://${window.location.host}/auth/redirect?token=${token}`,
         "_self"

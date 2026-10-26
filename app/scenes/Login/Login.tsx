@@ -3,7 +3,7 @@ import { observer } from "mobx-react";
 import { EmailIcon } from "outline-icons";
 import * as React from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { useLocation, Link, Redirect } from "react-router-dom";
+import { useHistory, useLocation, Link, Redirect } from "react-router-dom";
 import styled from "styled-components";
 import { getCookie, setCookie } from "tiny-cookie";
 import { s } from "@shared/styles";
@@ -19,7 +19,6 @@ import Heading from "~/components/Heading";
 import OutlineIcon from "~/components/Icons/OutlineIcon";
 import Input from "~/components/Input";
 import LoadingIndicator from "~/components/LoadingIndicator";
-import { OneTimePasswordInput } from "~/components/OneTimePasswordInput";
 import PageTitle from "~/components/PageTitle";
 import TeamLogo from "~/components/TeamLogo";
 import Text from "~/components/Text";
@@ -35,11 +34,16 @@ import Desktop from "~/utils/Desktop";
 import isCloudHosted from "~/utils/isCloudHosted";
 import { detectLanguage } from "~/utils/language";
 import { homePath } from "~/utils/routeHelpers";
+import type { PendingEmailSignin } from "~/utils/emailSignin";
+import {
+  clearPendingEmailSignin,
+  readPendingEmailSignin,
+} from "~/utils/emailSignin";
 import AuthenticationProvider from "./components/AuthenticationProvider";
 import { BackButton } from "./components/BackButton";
 import { Background } from "./components/Background";
 import { Centered } from "./components/Centered";
-import { EmailInboxButtons } from "./components/EmailInboxButtons";
+import { EmailSignin } from "./components/EmailSignin";
 import { Notices } from "./components/Notices";
 import { PasskeyAuthenticationProvider } from "./components/PasskeyAuthenticationProvider";
 import { SigningIn } from "./components/SigningIn";
@@ -58,6 +62,7 @@ type Props = {
 };
 
 function Login({ children, onBack }: Props) {
+  const history = useHistory();
   const location = useLocation();
   const query = useQuery();
   const notice = query.get("notice");
@@ -68,7 +73,11 @@ function Login({ children, onBack }: Props) {
   const { auth } = useStores();
   const { config } = auth;
   const [error, setError] = React.useState(null);
-  const [emailLinkSentTo, setEmailLinkSentTo] = React.useState("");
+  const [pendingEmail, setPendingEmail] = React.useState(
+    readPendingEmailSignin
+  );
+  const [initialEmail, setInitialEmail] = React.useState("");
+  const [emailExpired, setEmailExpired] = React.useState(false);
   const isCreate = location.pathname === "/create";
   const rememberLastPath = !!user?.getPreference(
     UserPreference.RememberLastPath
@@ -93,12 +102,27 @@ function Login({ children, onBack }: Props) {
     }
   }, [shouldRedirectToOidc, config]);
 
-  const handleReset = React.useCallback(() => {
-    setEmailLinkSentTo("");
-  }, []);
-  const handleEmailSuccess = React.useCallback((email: string) => {
-    setEmailLinkSentTo(email);
-  }, []);
+  const handleReset = React.useCallback(
+    (email: string, expired = false) => {
+      clearPendingEmailSignin();
+      setPendingEmail(undefined);
+      setInitialEmail(email);
+      setEmailExpired(expired);
+      const query = new URLSearchParams(history.location.search);
+      if (query.has("notice")) {
+        query.delete("notice");
+        history.replace({ ...history.location, search: query.toString() });
+      }
+    },
+    [history]
+  );
+  const handleEmailSuccess = React.useCallback(
+    (pending: PendingEmailSignin) => {
+      setPendingEmail(pending);
+      setEmailExpired(false);
+    },
+    []
+  );
 
   const handleGoSubdomain = React.useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {
@@ -260,7 +284,6 @@ function Login({ children, onBack }: Props) {
     config.providers,
     (provider) => provider.id === auth.lastSignedIn && !isCreate
   );
-  const clientType = Desktop.isElectron() ? Client.Desktop : Client.Web;
   const preferOTP = isPWA || !!forceOTP;
 
   if (firstRun) {
@@ -271,7 +294,7 @@ function Login({ children, onBack }: Props) {
     );
   }
 
-  if (emailLinkSentTo) {
+  if (pendingEmail) {
     return (
       <Background>
         <BackButton onBack={onBack} config={config} />
@@ -279,47 +302,13 @@ function Login({ children, onBack }: Props) {
           <PageTitle title={t("Check your email")} />
           <CheckEmailIcon size={38} />
           <Heading centered>{t("Check your email")}</Heading>
-          {preferOTP ? (
-            <>
-              <Note>
-                <Trans
-                  defaults="Enter the sign-in code sent to the email <em>{{ emailLinkSentTo }}</em>"
-                  values={{ emailLinkSentTo }}
-                  components={{ em: <em /> }}
-                />
-                .
-              </Note>
-              <Form
-                method="POST"
-                action="/auth/email.callback"
-                style={{ width: "100%" }}
-              >
-                <input type="hidden" name="email" value={emailLinkSentTo} />
-                <input type="hidden" name="client" value={clientType} />
-                <input type="hidden" name="follow" value="true" />
-                <OneTimePasswordInput name="code" />
-                <br />
-                <ButtonLarge type="submit" fullwidth>
-                  {t("Continue")}
-                </ButtonLarge>
-              </Form>
-            </>
-          ) : (
-            <>
-              <Note>
-                <Trans
-                  defaults="A magic sign-in link has been sent to the email <em>{{ emailLinkSentTo }}</em> if an account exists."
-                  values={{ emailLinkSentTo }}
-                  components={{ em: <em /> }}
-                />
-              </Note>
-              <br />
-              <EmailInboxButtons email={emailLinkSentTo} />
-            </>
-          )}
-          <ButtonLarge onClick={handleReset} fullwidth neutral>
-            {t("Back to login")}
-          </ButtonLarge>
+          <EmailSignin
+            pending={pendingEmail}
+            notice={notice}
+            preferOTP={preferOTP}
+            onUpdate={handleEmailSuccess}
+            onReset={handleReset}
+          />
         </Centered>
       </Background>
     );
@@ -370,12 +359,22 @@ function Login({ children, onBack }: Props) {
           </>
         )}
         <Notices />
+        {emailExpired && (
+          <div role="alert">
+            <Note>
+              {t(
+                "Your email sign-in request has expired. Request a new email to continue."
+              )}
+            </Note>
+          </div>
+        )}
         {defaultProvider && (
           <React.Fragment key={defaultProvider.id}>
             <AuthenticationProvider
               isCreate={isCreate}
               onEmailSuccess={handleEmailSuccess}
               preferOTP={preferOTP}
+              initialEmail={initialEmail}
               {...defaultProvider}
             />
             {hasMultipleProviders && (
@@ -401,6 +400,7 @@ function Login({ children, onBack }: Props) {
               isCreate={isCreate}
               onEmailSuccess={handleEmailSuccess}
               preferOTP={preferOTP}
+              initialEmail={initialEmail}
               neutral={defaultProvider && hasMultipleProviders}
               {...provider}
             />
@@ -417,10 +417,6 @@ function Login({ children, onBack }: Props) {
     </Background>
   );
 }
-
-const Form = styled.form`
-  margin: 1em 0;
-`;
 
 const StyledHeading = styled(Heading)`
   margin: 0;

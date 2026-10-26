@@ -9,6 +9,11 @@ import PluginIcon from "~/components/PluginIcon";
 import { client } from "~/utils/ApiClient";
 import Desktop from "~/utils/Desktop";
 import { getRedirectUrl } from "~/utils/urls";
+import type {
+  EmailSigninResponse,
+  PendingEmailSignin,
+} from "~/utils/emailSignin";
+import { receiveEmailSignin } from "~/utils/emailSignin";
 import { PasskeyAuthenticationProvider } from "./PasskeyAuthenticationProvider";
 
 type Props = React.ComponentProps<typeof ButtonLarge> & {
@@ -16,20 +21,39 @@ type Props = React.ComponentProps<typeof ButtonLarge> & {
   name: string;
   authUrl: string;
   isCreate: boolean;
-  onEmailSuccess: (email: string) => void;
+  onEmailSuccess: (pending: PendingEmailSignin) => void;
   preferOTP: boolean;
+  initialEmail?: string;
 };
 
 type AuthState = "initial" | "email" | "code";
 
 function AuthenticationProvider(props: Props) {
   const { t } = useTranslation();
-  const [authState, setAuthState] = React.useState<AuthState>("initial");
+  const [authState, setAuthState] = React.useState<AuthState>(() =>
+    props.initialEmail ? "email" : "initial"
+  );
   const [isSubmitting, setSubmitting] = React.useState(false);
-  const [email, setEmail] = React.useState("");
-  const { isCreate, id, name, authUrl, onEmailSuccess, preferOTP, ...rest } =
-    props;
+  const [email, setEmail] = React.useState(props.initialEmail ?? "");
+  const {
+    isCreate,
+    id,
+    name,
+    authUrl,
+    onEmailSuccess,
+    preferOTP,
+    initialEmail: _initialEmail,
+    ...rest
+  } = props;
   const clientType = Desktop.isElectron() ? Client.Desktop : Client.Web;
+  const active = React.useRef(false);
+
+  React.useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
 
   const handleChangeEmail = (event: React.ChangeEvent<HTMLInputElement>) => {
     setEmail(event.target.value);
@@ -44,20 +68,27 @@ function AuthenticationProvider(props: Props) {
       setSubmitting(true);
 
       try {
-        const response = await client.post(event.currentTarget.action, {
+        const response = await client.post<
+          EmailSigninResponse | { redirect: string }
+        >(event.currentTarget.action, {
           email,
           client: clientType,
           preferOTP,
         });
 
-        if (response.redirect) {
+        if (!active.current) {
+          return;
+        }
+        if ("redirect" in response) {
           window.location.href = response.redirect;
         } else {
           setSubmitting(false);
-          onEmailSuccess?.(email);
+          onEmailSuccess(receiveEmailSignin(email, clientType, response));
         }
       } catch (_err) {
-        setSubmitting(false);
+        if (active.current) {
+          setSubmitting(false);
+        }
       }
     } else {
       setAuthState("email");

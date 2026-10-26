@@ -23,6 +23,7 @@ import Desktop from "~/utils/Desktop";
 import { deleteAllDatabases } from "~/utils/developer";
 import Logger from "~/utils/Logger";
 import isCloudHosted from "~/utils/isCloudHosted";
+import { clearPendingEmailSignin } from "~/utils/emailSignin";
 import Store from "./base/Store";
 
 type PersistedData = Pick<
@@ -132,6 +133,9 @@ export default class AuthStore extends Store<Team> {
           }
         } else {
           this.rehydrate(newData);
+          if (this.authenticated) {
+            clearPendingEmailSignin();
+          }
         }
       }
     });
@@ -222,6 +226,7 @@ export default class AuthStore extends Store<Team> {
         data.groupUsers.map(this.rootStore.groupUsers.add);
         this.currentUserId = data.user.id;
         this.currentTeamId = data.team.id;
+        clearPendingEmailSignin();
 
         this.availableTeams = res.data.availableTeams;
         this.collaborationToken = res.data.collaborationToken;
