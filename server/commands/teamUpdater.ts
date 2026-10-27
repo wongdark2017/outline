@@ -90,7 +90,12 @@ const teamUpdater = async (ctx: APIContext, { params, user, team }: Props) => {
     for (const key of Object.values(TeamPreference)) {
       if (
         has(preferences, key) &&
-        !isEqual(preferences[key], team.getPreference(key))
+        !isEqual(
+          preferences[key],
+          key === TeamPreference.EmailSigninMethod
+            ? team.preferences?.[key]
+            : team.getPreference(key)
+        )
       ) {
         team.setPreference(key, preferences[key]);
       }

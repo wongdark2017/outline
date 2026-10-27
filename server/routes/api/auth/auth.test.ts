@@ -1,7 +1,9 @@
 // @vitest-isolate true
 import { faker } from "@faker-js/faker";
 import { randomUUID } from "node:crypto";
-import { Scope } from "@shared/types";
+import env from "@server/env";
+import { Team } from "@server/models";
+import { EmailSigninMethod, TeamPreference, Scope } from "@shared/types";
 import {
   buildApiKey,
   buildOAuthAuthentication,
@@ -316,5 +318,139 @@ describe("#auth.config", () => {
       expect(body.data.providers[2].name).toBe("Google");
       expect(body.data.providers[3].name).toBe("Email");
     });
+  });
+});
+
+describe("email method metadata", () => {
+  const originalFallback = env.EMAIL_SIGNIN_DEFAULT_METHOD;
+  afterEach(() => {
+    env.EMAIL_SIGNIN_DEFAULT_METHOD = originalFallback;
+    vi.restoreAllMocks();
+  });
+
+  /** Pins the self-hosted lookup to this test's real row with its provider scope. */
+  async function bindSelfHostedTeam(team: Team) {
+    const scopedTeam = await Team.scope("withAuthenticationProviders").findByPk(
+      team.id,
+      { rejectOnEmpty: true }
+    );
+    vi.spyOn(Team, "findOne").mockImplementationOnce(async (options) => {
+      expect(options).toEqual({ order: [["createdAt", "DESC"]] });
+      return scopedTeam;
+    });
+  }
+
+  describe.each(["self-hosted", "subdomain", "custom-domain"])(
+    "%s",
+    (variant) => {
+      it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+        "reports inherited %s and leaves raw preferences unset",
+        async (fallback) => {
+          env.EMAIL_SIGNIN_DEFAULT_METHOD = fallback;
+          vi.spyOn(env, "isCloudHosted", "get").mockReturnValue(
+            variant !== "self-hosted"
+          );
+          const subdomain = buildSubdomain();
+          const domain = faker.internet.domainName();
+          const team = await buildTeam({
+            subdomain,
+            domain,
+            guestSignin: true,
+          });
+          if (variant === "self-hosted") {
+            await bindSelfHostedTeam(team);
+          }
+          const res = await server.post("/api/auth.config", {
+            headers: {
+              host:
+                variant === "self-hosted"
+                  ? "localhost"
+                  : variant === "subdomain"
+                    ? `${subdomain}.outline.dev`
+                    : domain,
+            },
+          });
+          const body = await res.json();
+          expect(res.status).toBe(200);
+          expect(body.data.name).toBe(team.name);
+          expect(body.data.providers).toContainEqual(
+            expect.objectContaining({
+              id: "email",
+              emailSigninMethod: fallback,
+            })
+          );
+          await team.reload();
+          expect(
+            team.preferences?.[TeamPreference.EmailSigninMethod]
+          ).toBeUndefined();
+          for (const provider of body.data.providers) {
+            if (provider.id !== "email") {
+              expect(provider).not.toHaveProperty("emailSigninMethod");
+            }
+          }
+        }
+      );
+
+      it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+        "reports explicit %s over either fallback",
+        async (method) => {
+          env.EMAIL_SIGNIN_DEFAULT_METHOD =
+            method === EmailSigninMethod.Code
+              ? EmailSigninMethod.Link
+              : EmailSigninMethod.Code;
+          vi.spyOn(env, "isCloudHosted", "get").mockReturnValue(
+            variant !== "self-hosted"
+          );
+          const subdomain = buildSubdomain();
+          const domain = faker.internet.domainName();
+          const team = await buildTeam({
+            subdomain,
+            domain,
+            guestSignin: true,
+            preferences: { [TeamPreference.EmailSigninMethod]: method },
+          });
+          if (variant === "self-hosted") {
+            await bindSelfHostedTeam(team);
+          }
+          const res = await server.post("/api/auth.config", {
+            headers: {
+              host:
+                variant === "self-hosted"
+                  ? "localhost"
+                  : variant === "subdomain"
+                    ? `${subdomain}.outline.dev`
+                    : domain,
+            },
+          });
+          const body = await res.json();
+          expect(res.status).toBe(200);
+          expect(body.data.name).toBe(team.name);
+          expect(body.data.providers).toContainEqual(
+            expect.objectContaining({ id: "email", emailSigninMethod: method })
+          );
+        }
+      );
+    }
+  );
+
+  it("keeps the cloud root provider list independent of workspace choices", async () => {
+    vi.spyOn(env, "isCloudHosted", "get").mockReturnValue(true);
+    await buildTeam({
+      guestSignin: true,
+      preferences: {
+        [TeamPreference.EmailSigninMethod]: EmailSigninMethod.Code,
+      },
+    });
+    const res = await server.post("/api/auth.config");
+    const body = await res.json();
+    expect(body.data.providers).not.toContainEqual(
+      expect.objectContaining({ id: "email" })
+    );
+    expect(
+      body.data.providers.every(
+        (provider: { emailSigninMethod?: EmailSigninMethod }) =>
+          provider.emailSigninMethod === undefined
+      )
+    ).toBe(true);
   });
 });

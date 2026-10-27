@@ -1,6 +1,11 @@
 import type { CustomTheme } from "@shared/types";
 import { randomString } from "@shared/random";
-import { CommentingAccess, TeamPreference } from "@shared/types";
+import env from "@server/env";
+import {
+  EmailSigninMethod,
+  CommentingAccess,
+  TeamPreference,
+} from "@shared/types";
 import { buildTeam, buildUser } from "@server/test/factories";
 import { setCloudHosted, withAPIContext } from "@server/test/support";
 import teamUpdater from "./teamUpdater";
@@ -177,4 +182,41 @@ describe("teamUpdater", () => {
       ).rejects.toThrow("Subdomain is already in use");
     });
   });
+});
+
+describe("explicit email sign-in preference persistence", () => {
+  const originalFallback = env.EMAIL_SIGNIN_DEFAULT_METHOD;
+  afterEach(() => {
+    env.EMAIL_SIGNIN_DEFAULT_METHOD = originalFallback;
+  });
+
+  it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+    "persists explicit %s even when it equals the inherited fallback",
+    async (method) => {
+      env.EMAIL_SIGNIN_DEFAULT_METHOD = method;
+      const team = await buildTeam({
+        preferences: { [TeamPreference.PublicBranding]: true },
+      });
+      const user = await buildUser({ teamId: team.id });
+      await withAPIContext(user, (ctx) =>
+        teamUpdater(ctx, {
+          params: {
+            preferences: { [TeamPreference.EmailSigninMethod]: method },
+          },
+          user,
+          team,
+        })
+      );
+      await team.reload();
+      expect(team.preferences).toMatchObject({
+        [TeamPreference.EmailSigninMethod]: method,
+        [TeamPreference.PublicBranding]: true,
+      });
+      env.EMAIL_SIGNIN_DEFAULT_METHOD =
+        method === EmailSigninMethod.Code
+          ? EmailSigninMethod.Link
+          : EmailSigninMethod.Code;
+      expect(team.emailSigninMethod).toBe(method);
+    }
+  );
 });

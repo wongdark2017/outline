@@ -2,7 +2,9 @@ import { EmailIcon } from "outline-icons";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
-import { Client } from "@shared/types";
+import { Client, EmailSigninMethod } from "@shared/types";
+import { resolveEmailSigninMethod } from "@shared/utils/emailSigninMethod";
+import env from "~/env";
 import ButtonLarge from "~/components/ButtonLarge";
 import InputLarge from "~/components/InputLarge";
 import PluginIcon from "~/components/PluginIcon";
@@ -23,6 +25,7 @@ type Props = React.ComponentProps<typeof ButtonLarge> & {
   isCreate: boolean;
   onEmailSuccess: (pending: PendingEmailSignin) => void;
   preferOTP: boolean;
+  emailSigninMethod?: EmailSigninMethod;
   initialEmail?: string;
 };
 
@@ -42,9 +45,15 @@ function AuthenticationProvider(props: Props) {
     authUrl,
     onEmailSuccess,
     preferOTP,
+    emailSigninMethod,
     initialEmail: _initialEmail,
     ...rest
   } = props;
+  const usesCode =
+    preferOTP ||
+    (emailSigninMethod ??
+      resolveEmailSigninMethod(undefined, env.EMAIL_SIGNIN_DEFAULT_METHOD)) ===
+      EmailSigninMethod.Code;
   const clientType = Desktop.isElectron() ? Client.Desktop : Client.Web;
   const active = React.useRef(false);
 
@@ -123,7 +132,7 @@ function AuthenticationProvider(props: Props) {
                 short
               />
               <ButtonLarge type="submit" disabled={isSubmitting} {...rest}>
-                {t("Sign In")} →
+                {usesCode ? t("Send code") : t("Send sign-in link")} →
               </ButtonLarge>
             </>
           ) : (

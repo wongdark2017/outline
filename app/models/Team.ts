@@ -1,13 +1,16 @@
 import { computed, observable } from "mobx";
 import { TeamPreferenceDefaults } from "@shared/constants";
+import { resolveEmailSigninMethod } from "@shared/utils/emailSigninMethod";
 import { CommentingAccess, TeamPreference } from "@shared/types";
 import type {
   Plan,
   PlanFeature,
   TeamPreferences,
+  EmailSigninMethod,
   UserRole,
 } from "@shared/types";
 import { stringToColor } from "@shared/utils/color";
+import env from "~/env";
 import Model from "./base/Model";
 import Field from "./decorators/Field";
 
@@ -112,6 +115,19 @@ class Team extends Model {
   @computed
   get initial(): string {
     return (this.name ? this.name[0] : "?").toUpperCase();
+  }
+
+  /**
+   * The effective email sign-in method, including the runtime installation fallback.
+   *
+   * @returns the workspace method before the public installation fallback.
+   */
+  @computed
+  get emailSigninMethod(): EmailSigninMethod {
+    return resolveEmailSigninMethod(
+      this.preferences,
+      env.EMAIL_SIGNIN_DEFAULT_METHOD
+    );
   }
 
   /**

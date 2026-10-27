@@ -3,12 +3,14 @@ import { EmailIcon, PadlockIcon } from "outline-icons";
 import * as React from "react";
 import { useTranslation, Trans } from "react-i18next";
 import { toast } from "sonner";
+import { EmailSigninMethod, TeamPreference } from "@shared/types";
 import { errToString } from "@shared/utils/error";
 import ConfirmationDialog from "~/components/ConfirmationDialog";
 import Flex from "~/components/Flex";
 import Heading from "~/components/Heading";
 import Input from "~/components/Input";
 import { InputSelect } from "~/components/InputSelect";
+import type { Option } from "~/components/InputSelect";
 import type AuthenticationProvider from "~/models/AuthenticationProvider";
 import PluginIcon from "~/components/PluginIcon";
 import Scene from "~/components/Scene";
@@ -74,6 +76,41 @@ function Authentication() {
       }
     },
     [team, t]
+  );
+
+  const handleEmailSigninMethodChange = React.useCallback(
+    async (method: string) => {
+      if (
+        method !== EmailSigninMethod.Code &&
+        method !== EmailSigninMethod.Link
+      ) {
+        return;
+      }
+      try {
+        await team.save({
+          preferences: {
+            ...team.preferences,
+            [TeamPreference.EmailSigninMethod]: method,
+          },
+        });
+        toast.success(t("Settings saved"));
+      } catch (err) {
+        toast.error(errToString(err));
+      }
+    },
+    [team, t]
+  );
+
+  const emailSigninOptions = React.useMemo<Option[]>(
+    () => [
+      {
+        type: "item",
+        value: EmailSigninMethod.Code,
+        label: t("Verification code"),
+      },
+      { type: "item", value: EmailSigninMethod.Link, label: t("Magic link") },
+    ],
+    [t]
   );
 
   const handleToggleProvider = React.useCallback(
@@ -347,6 +384,29 @@ function Authentication() {
           checked={team.guestSignin}
           onChange={handleGuestSigninChange}
           disabled={!env.EMAIL_ENABLED}
+        />
+      </SettingRow>
+
+      <SettingRow
+        label={t("Email sign-in method")}
+        name={TeamPreference.EmailSigninMethod}
+        description={t("Choose how members sign in with email")}
+        border={false}
+      >
+        <InputSelect
+          id={TeamPreference.EmailSigninMethod}
+          label={t("Email sign-in method")}
+          labelHidden
+          value={team.preferences?.[TeamPreference.EmailSigninMethod] ?? ""}
+          displayValue={(selectedOption) =>
+            selectedOption?.label ??
+            (team.emailSigninMethod === EmailSigninMethod.Code
+              ? t("Verification code")
+              : t("Magic link"))
+          }
+          options={emailSigninOptions}
+          onChange={handleEmailSigninMethodChange}
+          disabled={!env.EMAIL_ENABLED || !team.guestSignin || !can.update}
         />
       </SettingRow>
 

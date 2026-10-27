@@ -44,7 +44,7 @@ router.post("auth.config", async (ctx: APIContext<T.AuthConfigReq>) => {
             ? team.avatarUrl
             : undefined,
           providers: (await AuthenticationHelper.providersForTeam(team)).map(
-            presentProviderConfig
+            (provider) => presentProviderConfig(provider, team)
           ),
         },
       };
@@ -71,7 +71,7 @@ router.post("auth.config", async (ctx: APIContext<T.AuthConfigReq>) => {
             : undefined,
           hostname: ctx.request.hostname,
           providers: (await AuthenticationHelper.providersForTeam(team)).map(
-            presentProviderConfig
+            (provider) => presentProviderConfig(provider, team)
           ),
         },
       };
@@ -98,7 +98,7 @@ router.post("auth.config", async (ctx: APIContext<T.AuthConfigReq>) => {
             : undefined,
           hostname: ctx.request.hostname,
           providers: (await AuthenticationHelper.providersForTeam(team)).map(
-            presentProviderConfig
+            (provider) => presentProviderConfig(provider, team)
           ),
         },
       };
@@ -110,7 +110,7 @@ router.post("auth.config", async (ctx: APIContext<T.AuthConfigReq>) => {
   ctx.body = {
     data: {
       providers: (await AuthenticationHelper.providersForTeam()).map(
-        presentProviderConfig
+        (provider) => presentProviderConfig(provider)
       ),
     },
   };

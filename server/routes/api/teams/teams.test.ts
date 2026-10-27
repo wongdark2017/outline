@@ -1,5 +1,6 @@
 import { faker } from "@faker-js/faker";
-import { TeamDomain } from "@server/models";
+import { EmailSigninMethod, TeamPreference } from "@shared/types";
+import { Team, TeamDomain } from "@server/models";
 import {
   buildAdmin,
   buildCollection,
@@ -374,5 +375,47 @@ describe("#team.update", () => {
     const body3 = await res3.json();
     expect(res3.status).toEqual(200);
     expect(body3.data.team.defaultCollectionId).toEqual(null);
+  });
+});
+
+describe("email sign-in method updates", () => {
+  it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+    "persists an administrator's explicit %s choice",
+    async (method) => {
+      const admin = await buildAdmin();
+      const res = await server.post("/api/teams.update", admin, {
+        body: { preferences: { [TeamPreference.EmailSigninMethod]: method } },
+      });
+      expect(res.status).toBe(200);
+      const team = await Team.findByPk(admin.teamId, { rejectOnEmpty: true });
+      expect(team.preferences?.[TeamPreference.EmailSigninMethod]).toBe(method);
+    }
+  );
+
+  it.each(["invalid", "CODE", true, null])(
+    "rejects the invalid method %j",
+    async (method) => {
+      const admin = await buildAdmin();
+      const res = await server.post("/api/teams.update", admin, {
+        body: { preferences: { emailSigninMethod: method } },
+      });
+      expect(res.status).toBe(400);
+    }
+  );
+
+  it("rejects a non-administrator without changing preferences", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/teams.update", user, {
+      body: {
+        preferences: {
+          [TeamPreference.EmailSigninMethod]: EmailSigninMethod.Code,
+        },
+      },
+    });
+    expect(res.status).toBe(403);
+    const team = await Team.findByPk(user.teamId, { rejectOnEmpty: true });
+    expect(
+      team.preferences?.[TeamPreference.EmailSigninMethod]
+    ).toBeUndefined();
   });
 });

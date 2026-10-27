@@ -35,7 +35,6 @@ router.post(
     const { email, client, preferOTP } = ctx.input.body;
 
     const requestedAt = Date.now();
-    const method = preferOTP ? EmailSigninMethod.Code : EmailSigninMethod.Link;
     const normalizedEmail = email.trim().toLowerCase();
     const contextTeam = await getTeamFromContext(ctx, {
       includeOAuthState: false,
@@ -47,6 +46,8 @@ router.post(
     if (!team?.emailSigninEnabled) {
       throw AuthorizationError();
     }
+
+    const method = preferOTP ? EmailSigninMethod.Code : team.emailSigninMethod;
 
     const user = await User.scope("withAuthentications").findOne({
       where: {

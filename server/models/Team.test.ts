@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Team } from "@server/models";
+import env from "@server/env";
+import { EmailSigninMethod, TeamPreference } from "@shared/types";
 import {
   buildTeam,
   buildCollection,
@@ -188,4 +190,39 @@ describe("Team", () => {
       expect(result).toEqual(attachment.canonicalUrl);
     });
   });
+});
+
+describe("Team email sign-in policy", () => {
+  const originalFallback = env.EMAIL_SIGNIN_DEFAULT_METHOD;
+  afterEach(() => {
+    env.EMAIL_SIGNIN_DEFAULT_METHOD = originalFallback;
+  });
+
+  it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+    "inherits %s without materializing preferences",
+    async (method) => {
+      env.EMAIL_SIGNIN_DEFAULT_METHOD = method;
+      const team = await buildTeam();
+      const preferences = { ...team.preferences };
+      expect(team.emailSigninMethod).toBe(method);
+      await team.reload();
+      expect(team.preferences).toEqual(preferences);
+      expect(
+        team.preferences?.[TeamPreference.EmailSigninMethod]
+      ).toBeUndefined();
+    }
+  );
+
+  it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+    "keeps explicit %s through a runtime rollback",
+    async (method) => {
+      const team = await buildTeam({
+        preferences: { [TeamPreference.EmailSigninMethod]: method },
+      });
+      for (const fallback of Object.values(EmailSigninMethod)) {
+        env.EMAIL_SIGNIN_DEFAULT_METHOD = fallback;
+        expect(team.emailSigninMethod).toBe(method);
+      }
+    }
+  );
 });

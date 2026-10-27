@@ -3,6 +3,7 @@ import {
   CommentingAccess,
   EmailDisplay,
   TeamPreference,
+  EmailSigninMethod,
   TOCPosition,
   UserRole,
 } from "@shared/types";
@@ -45,6 +46,9 @@ export const TeamsUpdateSchema = BaseSchema.extend({
     /** Team preferences */
     preferences: z
       .strictObject({
+        /** The explicitly selected email sign-in method. */
+        [TeamPreference.EmailSigninMethod]: z.enum(EmailSigninMethod),
+
         /** Whether documents have a separate edit mode instead of seamless editing. */
         [TeamPreference.SeamlessEdit]: z.boolean(),
         /** Whether to use team logo across the app for branding. */

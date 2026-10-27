@@ -2,7 +2,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { faker } from "@faker-js/faker";
-import { Client, EmailSigninMethod } from "@shared/types";
+import env from "@server/env";
+import { Client, EmailSigninMethod, TeamPreference } from "@shared/types";
 import mailer from "@server/emails/mailer";
 import Logger from "@server/logging/Logger";
 import { taskQueue } from "@server/queues";
@@ -880,4 +881,99 @@ describe("email callback", () => {
       );
     }
   );
+});
+
+describe("email method policy", () => {
+  const originalFallback = env.EMAIL_SIGNIN_DEFAULT_METHOD;
+  afterEach(() => {
+    env.EMAIL_SIGNIN_DEFAULT_METHOD = originalFallback;
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    {
+      fallback: EmailSigninMethod.Code,
+      explicit: undefined,
+      preferOTP: false,
+      expected: EmailSigninMethod.Code,
+    },
+    {
+      fallback: EmailSigninMethod.Link,
+      explicit: undefined,
+      preferOTP: false,
+      expected: EmailSigninMethod.Link,
+    },
+    {
+      fallback: EmailSigninMethod.Link,
+      explicit: EmailSigninMethod.Code,
+      preferOTP: false,
+      expected: EmailSigninMethod.Code,
+    },
+    {
+      fallback: EmailSigninMethod.Code,
+      explicit: EmailSigninMethod.Link,
+      preferOTP: false,
+      expected: EmailSigninMethod.Link,
+    },
+    {
+      fallback: EmailSigninMethod.Link,
+      explicit: EmailSigninMethod.Link,
+      preferOTP: true,
+      expected: EmailSigninMethod.Code,
+    },
+    {
+      fallback: EmailSigninMethod.Link,
+      explicit: EmailSigninMethod.Code,
+      preferOTP: false,
+      expected: EmailSigninMethod.Code,
+    },
+  ])(
+    "selects $expected for fallback=$fallback explicit=$explicit preferOTP=$preferOTP",
+    async ({ fallback, explicit, preferOTP, expected }) => {
+      env.EMAIL_SIGNIN_DEFAULT_METHOD = fallback;
+      const subdomain = buildSubdomain();
+      const team = await buildTeam({
+        subdomain,
+        guestSignin: true,
+        preferences: explicit
+          ? { [TeamPreference.EmailSigninMethod]: explicit }
+          : {},
+      });
+      const user = await buildGuestUser({ teamId: team.id });
+      const queue = vi
+        .spyOn(SigninEmail.prototype, "schedule")
+        .mockImplementation(() => undefined);
+      const res = await server.post("/auth/email", {
+        body: { email: user.email, preferOTP },
+        headers: { host: `${subdomain}.outline.dev` },
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        success: true,
+        method: expected,
+      });
+      expect(queue).toHaveBeenCalledOnce();
+      expect(queue.mock.contexts[0]).toMatchObject({
+        props: expect.objectContaining({ method: expected }),
+      });
+    }
+  );
+
+  it("returns the same configured method for an unknown recipient", async () => {
+    env.EMAIL_SIGNIN_DEFAULT_METHOD = EmailSigninMethod.Code;
+    const subdomain = buildSubdomain();
+    await buildTeam({ subdomain, guestSignin: true });
+    const queue = vi
+      .spyOn(SigninEmail.prototype, "schedule")
+      .mockImplementation(() => undefined);
+    const res = await server.post("/auth/email", {
+      body: { email: "unknown@example.com" },
+      headers: { host: `${subdomain}.outline.dev` },
+    });
+    expect(await res.json()).toMatchObject({
+      success: true,
+      method: EmailSigninMethod.Code,
+    });
+    expect(queue).not.toHaveBeenCalled();
+  });
 });

@@ -10,6 +10,8 @@ import { light } from "@shared/styles/theme";
 import { Client, EmailSigninMethod } from "@shared/types";
 import type * as browserUtils from "@shared/utils/browser";
 import { client } from "~/utils/ApiClient";
+import env from "~/env";
+import type { Config } from "~/stores/AuthStore";
 import {
   readPendingEmailSignin,
   receiveEmailSignin,
@@ -17,18 +19,21 @@ import {
 } from "~/utils/emailSignin";
 import Login from "./Login";
 
-const { auth, browser } = vi.hoisted(() => ({
-  browser: { isPWA: false },
-  auth: {
-    authenticated: false,
-    isFetching: false,
-    config: {
-      name: "Test workspace",
-      providers: [{ id: "email", name: "Email", authUrl: "/auth/email" }],
+const { auth, browser } = vi.hoisted(() => {
+  const config: Config = {
+    name: "Test workspace",
+    providers: [{ id: "email", name: "Email", authUrl: "/auth/email" }],
+  };
+  return {
+    browser: { isPWA: false },
+    auth: {
+      authenticated: false,
+      isFetching: false,
+      config,
+      fetchConfig: vi.fn(() => Promise.resolve()),
     },
-    fetchConfig: vi.fn(() => Promise.resolve()),
-  },
-}));
+  };
+});
 
 vi.mock("~/hooks/useStores", () => ({ default: () => ({ auth }) }));
 vi.mock("@shared/utils/browser", async (importOriginal) => ({
@@ -75,6 +80,10 @@ let container: HTMLDivElement;
 beforeEach(() => {
   window.env.URL = "http://localhost";
   browser.isPWA = false;
+  delete env.EMAIL_SIGNIN_DEFAULT_METHOD;
+  auth.config.providers = [
+    { id: "email", name: "Email", authUrl: "/auth/email" },
+  ];
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   vi.setSystemTime(serverTime);
@@ -139,7 +148,7 @@ async function requestEmail(email = "alice@example.com") {
     descriptor.set?.call(input, email);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await act(async () => button("Sign In").click());
+  await act(async () => button("Send ").click());
 }
 
 /** Seeds a recoverable request without putting credentials in storage. */
@@ -581,4 +590,48 @@ it("ignores an initial email response after the login page unmounts", async () =
   expect(readPendingEmailSignin()).toBeUndefined();
   await act(async () => complete(response));
   expect(readPendingEmailSignin()).toBeUndefined();
+});
+
+it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+  "labels the initial request using provider method %s",
+  async (method) => {
+    auth.config.providers[0].emailSigninMethod = method;
+    await renderLogin();
+    await act(async () => button("Continue with Email").click());
+    expect(
+      button(
+        method === EmailSigninMethod.Code ? "Send code" : "Send sign-in link"
+      )
+    ).toBeDefined();
+  }
+);
+
+it("uses the public fallback when an older config omits method metadata", async () => {
+  env.EMAIL_SIGNIN_DEFAULT_METHOD = EmailSigninMethod.Code;
+  await renderLogin();
+  await act(async () => button("Continue with Email").click());
+  expect(button("Send code")).toBeDefined();
+});
+
+it.each(["/?forceOTP=true", "/"])(
+  "labels code requests for forceOTP/PWA upgrades at %s",
+  async (path) => {
+    auth.config.providers[0].emailSigninMethod = EmailSigninMethod.Link;
+    browser.isPWA = path === "/";
+    await renderLogin(path);
+    await act(async () => button("Continue with Email").click());
+    expect(button("Send code")).toBeDefined();
+  }
+);
+
+it("keeps the server response authoritative when provider metadata is stale", async () => {
+  auth.config.providers[0].emailSigninMethod = EmailSigninMethod.Link;
+  vi.mocked(client.post).mockResolvedValue(response);
+  await renderLogin();
+  await requestEmail();
+  expect(container.querySelector('[role="group"]')).not.toBeNull();
+  expect(vi.mocked(client.post)).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ preferOTP: false })
+  );
 });

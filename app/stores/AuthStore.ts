@@ -11,7 +11,7 @@ import {
 } from "mobx";
 import { getCookie, setCookie } from "tiny-cookie";
 import { toError } from "@shared/utils/error";
-import type { CustomTheme } from "@shared/types";
+import type { CustomTheme, EmailSigninMethod } from "@shared/types";
 import Storage from "@shared/utils/Storage";
 import { getCookieDomain, parseDomain } from "@shared/utils/domains";
 import type RootStore from "~/stores/RootStore";
@@ -35,6 +35,7 @@ type Provider = {
   id: string;
   name: string;
   authUrl: string;
+  emailSigninMethod?: EmailSigninMethod;
 };
 
 export type Config = {

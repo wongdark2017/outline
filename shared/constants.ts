@@ -12,6 +12,7 @@ import {
   EmailDisplay,
   CommentingAccess,
   NotificationBadgeType,
+  EmailSigninMethod,
 } from "./types";
 
 export const MAX_AVATAR_DISPLAY = 6;
@@ -88,7 +89,11 @@ export const BatchableApiMethods = [
   "pins.delete",
 ] as const;
 
+/** Installation fallback until the final verified email sign-in cutover. */
+export const EmailSigninMethodDefault = EmailSigninMethod.Link;
+
 export const TeamPreferenceDefaults: TeamPreferences = {
+  [TeamPreference.EmailSigninMethod]: EmailSigninMethodDefault,
   [TeamPreference.SeamlessEdit]: true,
   [TeamPreference.ViewersCanExport]: true,
   [TeamPreference.MembersCanInvite]: false,

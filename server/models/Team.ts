@@ -27,7 +27,13 @@ import {
 import slugify from "slugify";
 import { isEmail } from "validator";
 import { TeamPreferenceDefaults } from "@shared/constants";
-import type { Plan, PlanFeature, TeamPreferences } from "@shared/types";
+import { resolveEmailSigninMethod } from "@shared/utils/emailSigninMethod";
+import type {
+  EmailSigninMethod,
+  Plan,
+  PlanFeature,
+  TeamPreferences,
+} from "@shared/types";
 import { TeamPreference, UserRole } from "@shared/types";
 import {
   getBaseDomain,
@@ -333,6 +339,18 @@ class Team extends ParanoidModel<
       .replace(/[l1IoO0]/gi, "")
       .slice(0, 8)
       .toUpperCase();
+  }
+
+  /**
+   * The effective email sign-in method, including the installation fallback.
+   *
+   * @returns the explicit workspace method before the runtime fallback.
+   */
+  get emailSigninMethod(): EmailSigninMethod {
+    return resolveEmailSigninMethod(
+      this.preferences,
+      env.EMAIL_SIGNIN_DEFAULT_METHOD
+    );
   }
 
   /**

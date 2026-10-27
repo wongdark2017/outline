@@ -17,6 +17,8 @@ import {
 } from "class-validator";
 import { uniq } from "es-toolkit/compat";
 import { languages } from "@shared/i18n";
+import { EmailSigninMethodDefault } from "@shared/constants";
+import { EmailSigninMethod } from "@shared/types";
 import { Day, Hour } from "@shared/utils/time";
 import {
   CannotUseWith,
@@ -407,6 +409,12 @@ export class Environment {
   @CannotUseWith("SMTP_HOST")
   @IsInCaseInsensitive(Object.keys(wellKnownServices))
   public SMTP_SERVICE = this.toOptionalString(environment.SMTP_SERVICE);
+
+  /** The inherited sign-in method for workspaces without an explicit choice. */
+  @Public
+  @IsIn(Object.values(EmailSigninMethod))
+  public EMAIL_SIGNIN_DEFAULT_METHOD =
+    environment.EMAIL_SIGNIN_DEFAULT_METHOD ?? EmailSigninMethodDefault;
 
   @Public
   public EMAIL_ENABLED =

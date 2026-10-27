@@ -1,3 +1,5 @@
+import type { EmailSigninMethod } from "./auth";
+
 /** Custom brand colors for a workspace. */
 export type CustomTheme = {
   accent: string;
@@ -37,6 +39,8 @@ export enum CommentingAccess {
 
 /** Workspace-level preferences. */
 export enum TeamPreference {
+  /** The credential delivered by email sign-in. */
+  EmailSigninMethod = "emailSigninMethod",
   /** Whether documents have a separate edit mode instead of always editing. */
   SeamlessEdit = "seamlessEdit",
   /** Whether to use team logo across the app for branding. */
@@ -71,6 +75,7 @@ export enum TeamPreference {
 
 /** Workspace preference values, keyed by preference. */
 export type TeamPreferences = {
+  [TeamPreference.EmailSigninMethod]?: EmailSigninMethod;
   [TeamPreference.SeamlessEdit]?: boolean;
   [TeamPreference.PublicBranding]?: boolean;
   [TeamPreference.ViewersCanExport]?: boolean;
