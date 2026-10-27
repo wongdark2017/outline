@@ -2,11 +2,15 @@ import { getCookie } from "tiny-cookie";
 import { CSRF } from "@shared/constants";
 
 /**
- * Reads the CSRF token that the server attached to the current document,
- * preferring the host-bound cookie when present.
+ * Reads the CSRF cookie for the current protocol, matching server validation.
+ * HTTPS requires the host-bound cookie and never falls back to the HTTP cookie.
  *
- * @returns The token, or an empty string when no CSRF cookie is present.
+ * @returns the token, or an empty string when the matching cookie is absent.
  */
 export function getCSRFToken(): string {
-  return getCookie(CSRF.secureCookieName) ?? getCookie(CSRF.cookieName) ?? "";
+  const cookieName =
+    window.location.protocol === "https:"
+      ? CSRF.secureCookieName
+      : CSRF.cookieName;
+  return getCookie(cookieName) ?? "";
 }
