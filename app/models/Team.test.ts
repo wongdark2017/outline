@@ -36,8 +36,8 @@ it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
   }
 );
 
-it("falls back to Link without public metadata from an older server", () => {
+it("falls back to Code without public metadata from an older server", () => {
   delete env.EMAIL_SIGNIN_DEFAULT_METHOD;
   const team = new Team({ id: "old-server", preferences: null }, stores.auth);
-  expect(team.emailSigninMethod).toBe(EmailSigninMethod.Link);
+  expect(team.emailSigninMethod).toBe(EmailSigninMethod.Code);
 });

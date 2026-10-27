@@ -7,9 +7,9 @@ afterEach(() => {
   env.EMAIL_SIGNIN_DEFAULT_METHOD = originalFallback;
 });
 
-it("starts with the staged Link fallback and exposes it publicly", () => {
-  expect(originalFallback).toBe(EmailSigninMethod.Link);
-  expect(env.public.EMAIL_SIGNIN_DEFAULT_METHOD).toBe(EmailSigninMethod.Link);
+it("starts with the verified Code fallback and exposes it publicly", () => {
+  expect(originalFallback).toBe(EmailSigninMethod.Code);
+  expect(env.public.EMAIL_SIGNIN_DEFAULT_METHOD).toBe(EmailSigninMethod.Code);
 });
 
 it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(

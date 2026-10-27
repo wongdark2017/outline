@@ -27,11 +27,11 @@ describe("resolveEmailSigninMethod", () => {
     }
   );
 
-  it("uses the staged Link source default only when runtime metadata is absent", () => {
-    expect(EmailSigninMethodDefault).toBe(EmailSigninMethod.Link);
+  it("uses the verified Code source default only when runtime metadata is absent", () => {
+    expect(EmailSigninMethodDefault).toBe(EmailSigninMethod.Code);
     expect(TeamPreferenceDefaults[TeamPreference.EmailSigninMethod]).toBe(
-      EmailSigninMethod.Link
+      EmailSigninMethod.Code
     );
-    expect(resolveEmailSigninMethod()).toBe(EmailSigninMethod.Link);
+    expect(resolveEmailSigninMethod()).toBe(EmailSigninMethod.Code);
   });
 });

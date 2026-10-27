@@ -380,8 +380,36 @@ describe("credential-free sign-in admission", () => {
     ).toBeNull();
   });
 
-  it("keeps Link as the actual default and shares its cooldown with Code", async () => {
-    const { user, headers } = await setup();
+  it("uses Code by default in the response and credential-free queue without an explicit preference or upgrade", async () => {
+    const { team, user, headers } = await setup();
+    expect(
+      team.preferences?.[TeamPreference.EmailSigninMethod]
+    ).toBeUndefined();
+    expect(env.EMAIL_SIGNIN_DEFAULT_METHOD).toBe(EmailSigninMethod.Code);
+    const add = vi.spyOn(taskQueue(), "add");
+    const res = await server.post("/auth/email", {
+      body: { email: user.email },
+      headers,
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      success: true,
+      method: EmailSigninMethod.Code,
+    });
+    expect(add).toHaveBeenCalledOnce();
+    expect(
+      queueEnvelopeSchema.parse(add.mock.calls[0][0]).props.props
+    ).toMatchObject({ method: EmailSigninMethod.Code });
+  });
+
+  it("shares the explicit Link cooldown with a Code upgrade", async () => {
+    const { team, user, headers } = await setup();
+    await team.update({
+      preferences: {
+        ...team.preferences,
+        [TeamPreference.EmailSigninMethod]: EmailSigninMethod.Link,
+      },
+    });
     const add = vi.spyOn(taskQueue(), "add");
     const link = await server.post("/auth/email", {
       body: { email: user.email, client: Client.Desktop },

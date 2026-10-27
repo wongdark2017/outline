@@ -89,8 +89,8 @@ export const BatchableApiMethods = [
   "pins.delete",
 ] as const;
 
-/** Installation fallback until the final verified email sign-in cutover. */
-export const EmailSigninMethodDefault = EmailSigninMethod.Link;
+/** Installation fallback for workspaces without an explicit email sign-in method. */
+export const EmailSigninMethodDefault = EmailSigninMethod.Code;
 
 export const TeamPreferenceDefaults: TeamPreferences = {
   [TeamPreference.EmailSigninMethod]: EmailSigninMethodDefault,

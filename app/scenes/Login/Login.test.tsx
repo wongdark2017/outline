@@ -635,3 +635,17 @@ it("keeps the server response authoritative when provider metadata is stale", as
     expect.objectContaining({ preferOTP: false })
   );
 });
+
+it("uses the Code source default without metadata, then follows a returned Link method", async () => {
+  vi.mocked(client.post).mockResolvedValue({
+    ...response,
+    method: EmailSigninMethod.Link,
+  });
+  await renderLogin();
+  await act(async () => button("Continue with Email").click());
+  expect(button("Send code")).toBeDefined();
+  await requestEmail();
+  expect(container.querySelector('input[name="code"]')).toBeNull();
+  expect(container.textContent).toContain("A magic sign-in link");
+  expect(readPendingEmailSignin()).toBeUndefined();
+});
