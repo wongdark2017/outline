@@ -81,6 +81,7 @@ beforeEach(() => {
   window.env.URL = "http://localhost";
   browser.isPWA = false;
   delete env.EMAIL_SIGNIN_DEFAULT_METHOD;
+  delete env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED;
   auth.config.providers = [
     { id: "email", name: "Email", authUrl: "/auth/email" },
   ];
@@ -95,6 +96,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  delete env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED;
   await act(async () => root.unmount());
   container.remove();
   vi.useRealTimers();
@@ -198,6 +200,44 @@ it("preserves the forceOTP upgrade request and displays the returned code method
   );
   expect(container.querySelector('input[name="code"]')).not.toBeNull();
 });
+
+it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+  "allows immediate %s resends with sending limits disabled and prevents duplicate in-flight requests",
+  async (method) => {
+    env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED = false;
+    const result = { ...response, method };
+    let complete: (value: typeof result) => void = () => {
+      throw new Error("Missing resend resolver");
+    };
+    vi.mocked(client.post)
+      .mockResolvedValueOnce(result)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          complete = resolve;
+        })
+      );
+    await renderLogin();
+    await requestEmail();
+    const resend = button("Resend email");
+    expect(resend.disabled).toBe(false);
+    expect(container.textContent).not.toContain("Resend email in");
+
+    await act(async () => {
+      resend.click();
+      resend.click();
+    });
+    expect(client.post).toHaveBeenCalledTimes(2);
+    expect(button("Sending…").disabled).toBe(true);
+    await act(async () => complete(result));
+    expect(button("Resend email").disabled).toBe(false);
+
+    vi.mocked(client.post).mockResolvedValue(result);
+    await act(async () => button("Resend email").click());
+    expect(client.post).toHaveBeenCalledTimes(3);
+    expect(button("Resend email").disabled).toBe(false);
+    expect(Date.now()).toBe(serverTime);
+  }
+);
 
 it("preserves the installed PWA upgrade without forceOTP", async () => {
   browser.isPWA = true;

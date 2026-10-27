@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Client, EmailSigninMethod } from "@shared/types";
+import env from "~/env";
 
 /** The normal, recipient-independent response from email sign-in. */
 export interface EmailSigninResponse {
@@ -132,7 +133,7 @@ export function receiveEmailSignin(
 }
 
 /**
- * Computes timers solely from the local time captured on receipt.
+ * Computes local timers, allowing resends when sending limits are disabled.
  *
  * @param pending the pending request metadata.
  * @param now the current device time.
@@ -144,7 +145,10 @@ export function emailSigninTiming(
 ) {
   const elapsed = Math.max(0, now - pending.receivedAtLocal);
   return {
-    resendSeconds: Math.max(0, Math.ceil((resendInterval - elapsed) / 1000)),
+    resendSeconds:
+      env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED === false
+        ? 0
+        : Math.max(0, Math.ceil((resendInterval - elapsed) / 1000)),
     expired: elapsed >= pendingLifetime,
   };
 }

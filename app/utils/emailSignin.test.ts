@@ -1,4 +1,5 @@
 import { Client, EmailSigninMethod } from "@shared/types";
+import env from "~/env";
 import {
   clearPendingEmailSignin,
   consumeEmailSigninFailure,
@@ -16,17 +17,56 @@ const response = {
 } as const;
 
 beforeEach(() => {
+  delete env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED;
   sessionStorage.clear();
   vi.useFakeTimers();
   vi.setSystemTime(serverTime);
 });
 
 afterEach(() => {
+  delete env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe("email sign-in local timers", () => {
+  it("allows immediate resends with sending limits disabled while preserving expiry", () => {
+    env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED = false;
+    const pending = receiveEmailSignin(
+      "alice@example.com",
+      Client.Web,
+      response
+    );
+
+    for (const elapsed of [-5_000, 0, 59_000, 60_000, 599_000, 600_000]) {
+      vi.setSystemTime(serverTime + elapsed);
+      expect(emailSigninTiming(pending)).toEqual({
+        resendSeconds: 0,
+        expired: elapsed >= 600_000,
+      });
+    }
+  });
+
+  it.each([true, undefined, "false"])(
+    "retains the cooldown unless the public setting is boolean false: %s",
+    (enabled) => {
+      env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED = enabled;
+      const pending = receiveEmailSignin(
+        "alice@example.com",
+        Client.Web,
+        response
+      );
+      expect(emailSigninTiming(pending)).toEqual({
+        resendSeconds: 60,
+        expired: false,
+      });
+      vi.setSystemTime(serverTime + 59_000);
+      expect(emailSigninTiming(pending).resendSeconds).toBe(1);
+      vi.setSystemTime(serverTime + 60_000);
+      expect(emailSigninTiming(pending).resendSeconds).toBe(0);
+    }
+  );
+
   it.each([-300_000, 0, 300_000])(
     "keeps both boundaries with a %i ms device offset and restoration",
     (offset) => {

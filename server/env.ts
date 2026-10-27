@@ -416,6 +416,13 @@ export class Environment {
   public EMAIL_SIGNIN_DEFAULT_METHOD =
     environment.EMAIL_SIGNIN_DEFAULT_METHOD ?? EmailSigninMethodDefault;
 
+  /** Whether email sign-in sends enforce the shared cooldown and hourly cap. */
+  @Public
+  @IsBoolean()
+  public EMAIL_SIGNIN_RATE_LIMITER_ENABLED = this.toBoolean(
+    environment.EMAIL_SIGNIN_RATE_LIMITER_ENABLED ?? "true"
+  );
+
   @Public
   public EMAIL_ENABLED =
     !!(this.SMTP_HOST || this.SMTP_SERVICE) || this.isDevelopment;
