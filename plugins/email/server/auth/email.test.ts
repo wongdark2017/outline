@@ -6,6 +6,7 @@ import env from "@server/env";
 import { Client, EmailSigninMethod, TeamPreference } from "@shared/types";
 import mailer from "@server/emails/mailer";
 import Logger from "@server/logging/Logger";
+import Metrics from "@server/logging/Metrics";
 import { taskQueue } from "@server/queues";
 import Redis from "@server/storage/redis";
 import { EmailSigninRequest } from "@server/utils/EmailSigninRequest";
@@ -320,6 +321,7 @@ describe("credential-free sign-in admission", () => {
     const { user, headers } = await setup();
     const add = vi.spyOn(taskQueue(), "add");
     const generate = vi.spyOn(VerificationCode, "generate");
+    const increment = vi.spyOn(Metrics, "increment");
     for (const email of [
       user.email.toUpperCase(),
       "unknown@example.com",
@@ -338,6 +340,20 @@ describe("credential-free sign-in admission", () => {
     }
     expect(add).toHaveBeenCalledOnce();
     expect(generate).not.toHaveBeenCalled();
+    expect(
+      increment.mock.calls.filter(([name]) =>
+        name.startsWith("authentication.email.")
+      )
+    ).toEqual([
+      [
+        "authentication.email.skipped",
+        { method: EmailSigninMethod.Code, reason: "unknown" },
+      ],
+      [
+        "authentication.email.skipped",
+        { method: EmailSigninMethod.Code, reason: "capped_or_cooldown" },
+      ],
+    ]);
     const payload = queueEnvelopeSchema.parse(add.mock.calls[0][0]).props.props;
     expect(payload).toMatchObject({
       to: user.email,
@@ -411,6 +427,7 @@ describe("credential-free sign-in admission", () => {
       })
     );
     const warn = vi.spyOn(Logger, "warn");
+    const increment = vi.spyOn(Metrics, "increment");
 
     const failure = await server.post("/auth/email", {
       body: { email: user.email, preferOTP: true },
@@ -423,6 +440,16 @@ describe("credential-free sign-in admission", () => {
       method: "code",
       requestedAt: expect.any(Number),
     });
+    expect(
+      increment.mock.calls.filter(([name]) =>
+        name.startsWith("authentication.email.")
+      )
+    ).toEqual([
+      [
+        "authentication.email.skipped",
+        { method: EmailSigninMethod.Code, reason: "unavailable" },
+      ],
+    ]);
     expect(
       await VerificationCode.verify(user.teamId, user.email, "123456")
     ).toBe(false);
@@ -489,6 +516,32 @@ describe("credential-free sign-in admission", () => {
       await VerificationCode.verify(user.teamId, user.email, "123456")
     ).toBe(false);
   });
+
+  it.each(["user", "team"])(
+    "counts the %s suspension as one neutral send skip without private tags",
+    async (kind) => {
+      const { user, team, headers } = await setup();
+      if (kind === "user") {
+        await user.update({ suspendedAt: new Date(), suspendedById: user.id });
+      } else {
+        await team.update({ suspendedAt: new Date() });
+      }
+      const increment = vi.spyOn(Metrics, "increment");
+      const queue = vi.spyOn(taskQueue(), "add");
+      const res = await server.post("/auth/email", {
+        body: { email: user.email },
+        headers,
+      });
+      expect(await res.json()).toMatchObject({ success: true });
+      expect(queue).not.toHaveBeenCalled();
+      expect(increment.mock.calls).toEqual([
+        [
+          "authentication.email.skipped",
+          { method: team.emailSigninMethod, reason: "ineligible" },
+        ],
+      ]);
+    }
+  );
 });
 
 describe("email callback", () => {
@@ -517,6 +570,33 @@ describe("email callback", () => {
       team,
       request,
       headers: { host: `${subdomain}.outline.dev` },
+    };
+  }
+
+  async function setupLink() {
+    const fixture = await setupCode();
+    const { user, team, headers } = fixture;
+    await team.update({
+      preferences: {
+        ...team.preferences,
+        [TeamPreference.EmailSigninMethod]: EmailSigninMethod.Link,
+      },
+    });
+    await Redis.defaultClient.del(
+      EmailSigninRequest.getKeys(team.id, user.email).cooldown
+    );
+    const add = vi.spyOn(taskQueue(), "add");
+    await server.post("/auth/email", { body: { email: user.email }, headers });
+    const input = queueEnvelopeSchema.parse(add.mock.calls[0][0]).props.props;
+    expect(input.method).toBe(EmailSigninMethod.Link);
+    add.mockRestore();
+    return {
+      ...fixture,
+      token: user.getEmailSigninToken({
+        requestIp: z.string().parse(input.requestIp),
+        requestId: z.string().parse(input.requestId),
+        requestedAt: z.number().parse(input.requestedAt),
+      }),
     };
   }
 
@@ -552,6 +632,7 @@ describe("email callback", () => {
       .mockImplementation(async (ctx) => {
         ctx.redirect("/signed-in");
       });
+    const increment = vi.spyOn(Metrics, "increment");
     const options = {
       body: {
         email: ` ${user.email.toUpperCase()} `,
@@ -576,6 +657,20 @@ describe("email callback", () => {
       `${server.address}/?notice=invalid-code`
     );
     expect(signIn).toHaveBeenCalledOnce();
+    expect(
+      increment.mock.calls.filter(([name]) =>
+        name.startsWith("authentication.email.")
+      )
+    ).toEqual([
+      [
+        "authentication.email.verification_success",
+        { method: EmailSigninMethod.Code },
+      ],
+      [
+        "authentication.email.verification_failure",
+        { method: EmailSigninMethod.Code, reason: "invalid" },
+      ],
+    ]);
   });
 
   it("retains the welcome email for an invited user", async () => {
@@ -831,6 +926,7 @@ describe("email callback", () => {
       requestedAt: request.requestedAt,
     });
     const getUser = vi.spyOn(jwt, "getUserForEmailSigninToken");
+    const increment = vi.spyOn(Metrics, "increment");
     const res = await server.get(`/auth/email.callback?token=${token}`, {
       headers,
       redirect: "manual",
@@ -838,6 +934,10 @@ describe("email callback", () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("follow");
     expect(getUser).not.toHaveBeenCalled();
+    expect(increment).not.toHaveBeenCalledWith(
+      expect.stringMatching(/^authentication\.email\.verification_/),
+      expect.anything()
+    );
   });
 
   it.each(["code", "link"])(
@@ -879,6 +979,103 @@ describe("email callback", () => {
           command: "CONN",
         }
       );
+    }
+  );
+
+  it("counts magic-link consumption once, with a separate generic replay failure", async () => {
+    const { token, headers } = await setupLink();
+    vi.spyOn(authentication, "signIn").mockImplementation(async (ctx) => {
+      ctx.redirect("/signed-in");
+    });
+    const increment = vi.spyOn(Metrics, "increment");
+    const options = {
+      body: { token, follow: "true" },
+      headers,
+      redirect: "manual" as const,
+    };
+    const accepted = await server.post("/auth/email.callback", options);
+    expect(accepted.headers.get("location")).toBe(
+      `${server.address}/signed-in`
+    );
+    const replay = await server.post("/auth/email.callback", options);
+    expect(replay.headers.get("location")).toBe(
+      `${server.address}/?notice=invalid-code`
+    );
+    expect(increment.mock.calls).toEqual([
+      [
+        "authentication.email.verification_success",
+        { method: EmailSigninMethod.Link },
+      ],
+      [
+        "authentication.email.verification_failure",
+        { method: EmailSigninMethod.Link, reason: "invalid" },
+      ],
+    ]);
+  });
+
+  it("retains successful consumption metrics if eligibility changes after link consumption", async () => {
+    const { token, headers } = await setupLink();
+    const consume = jwt.getUserForEmailSigninToken;
+    vi.spyOn(jwt, "getUserForEmailSigninToken").mockImplementationOnce(
+      async (ctx, value) => {
+        const consumed = await consume(ctx, value);
+        consumed.team.guestSignin = false;
+        return consumed;
+      }
+    );
+    const increment = vi.spyOn(Metrics, "increment");
+    const res = await server.post("/auth/email.callback", {
+      body: { token, follow: "true" },
+      headers,
+      redirect: "manual",
+    });
+    expect(res.headers.get("location")).toBe(
+      `${server.address}/?notice=auth-error&description=Disabled%20signin%20method`
+    );
+    expect(increment.mock.calls).toEqual([
+      [
+        "authentication.email.verification_success",
+        { method: EmailSigninMethod.Link },
+      ],
+    ]);
+    const replay = await server.post("/auth/email.callback", {
+      body: { token, follow: "true" },
+      headers,
+      redirect: "manual",
+    });
+    expect(replay.headers.get("location")).toBe(
+      `${server.address}/?notice=invalid-code`
+    );
+  });
+
+  it.each(["code", "link"])(
+    "counts a Redis outage during %s verification once without exposing the error",
+    async (method) => {
+      const { user, token, headers } = await setupLink();
+      const increment = vi.spyOn(Metrics, "increment");
+      vi.spyOn(Redis.defaultClient, "eval").mockRejectedValueOnce(
+        Object.assign(
+          new Error("123456 token=private-token private@example.com"),
+          { code: "ECONNREFUSED" }
+        )
+      );
+      const res = await server.post("/auth/email.callback", {
+        body:
+          method === "code"
+            ? { email: user.email, code: "123456" }
+            : { token, follow: "true" },
+        headers,
+        redirect: "manual",
+      });
+      expect(res.headers.get("location")).toBe(
+        `${server.address}/?notice=invalid-code`
+      );
+      expect(increment.mock.calls).toEqual([
+        [
+          "authentication.email.verification_failure",
+          { method, reason: "unavailable" },
+        ],
+      ]);
     }
   );
 });

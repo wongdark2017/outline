@@ -3,9 +3,14 @@ import { z } from "zod";
 import { Client, EmailSigninMethod } from "@shared/types";
 import env from "@server/env";
 import Logger from "@server/logging/Logger";
+import Metrics from "@server/logging/Metrics";
 import { User } from "@server/models";
 import { EmailSigninRequest } from "@server/utils/EmailSigninRequest";
 import { VerificationCode } from "@server/utils/VerificationCode";
+import {
+  formatEmailSigninTime,
+  getEmailSigninDevice,
+} from "@server/utils/emailSigninMetadata";
 import { createEmailSigninError } from "@server/utils/emailSigninRedaction";
 import BaseEmail, { EmailMessageCategory } from "./BaseEmail";
 import Body from "./components/Body";
@@ -30,7 +35,12 @@ export interface SigninEmailProps {
   userAgent: string;
 }
 
-type RenderData = { teamUrl: string } & (
+type RenderData = {
+  teamUrl: string;
+  requestTime: string;
+  cutoffTime: string;
+  device: string;
+} & (
   | {
       method: EmailSigninMethod.Code;
       verificationCode: string;
@@ -143,6 +153,28 @@ export default class SigninEmail extends BaseEmail<
       return false;
     }
 
+    const device = getEmailSigninDevice(props.userAgent);
+    const metadata = {
+      teamUrl: user.team.url,
+      requestTime: formatEmailSigninTime(
+        props.requestedAt,
+        user.timezone,
+        props.language ?? env.DEFAULT_LANGUAGE
+      ),
+      cutoffTime: formatEmailSigninTime(
+        EmailSigninRequest.getDeadline(props.requestedAt),
+        user.timezone,
+        props.language ?? env.DEFAULT_LANGUAGE
+      ),
+      device:
+        device.browser && device.operatingSystem
+          ? this.t("{{ browser }} on {{ operatingSystem }}", {
+              browser: device.browser,
+              operatingSystem: device.operatingSystem,
+            })
+          : this.t("Unknown device"),
+    };
+
     if (props.method === EmailSigninMethod.Code) {
       if (await VerificationCode.isLocked(props.teamId, request.email)) {
         this.skipReason = "daily_locked";
@@ -157,9 +189,12 @@ export default class SigninEmail extends BaseEmail<
         this.skipReason = publication.reason;
         return false;
       }
-      return {
+      Metrics.increment("authentication.email.issued", {
         method: EmailSigninMethod.Code,
-        teamUrl: user.team.url,
+      });
+      return {
+        ...metadata,
+        method: EmailSigninMethod.Code,
         verificationCode,
       };
     }
@@ -173,10 +208,20 @@ export default class SigninEmail extends BaseEmail<
       this.skipReason = "superseded_or_expired";
       return false;
     }
-    return { method: EmailSigninMethod.Link, teamUrl: user.team.url, token };
+    Metrics.increment("authentication.email.issued", {
+      method: EmailSigninMethod.Link,
+    });
+    return { ...metadata, method: EmailSigninMethod.Link, token };
   }
 
   protected logSkipped(): void {
+    const parsedMethod = signinEmailSchema.shape.method.safeParse(
+      this.inputProps?.method
+    );
+    Metrics.increment("authentication.email.skipped", {
+      method: parsedMethod.success ? parsedMethod.data : "unknown",
+      reason: this.skipReason,
+    });
     Logger.info("email", "Sign-in email skipped", {
       templateName: "SigninEmail",
       reason: this.skipReason,
@@ -187,16 +232,20 @@ export default class SigninEmail extends BaseEmail<
     return EmailMessageCategory.Authentication;
   }
 
-  protected subject({ token }: RenderProps) {
+  protected subject({ token, verificationCode }: RenderProps) {
     return token
       ? this.t("Magic Sign-in Link")
-      : this.t("Sign in verification code");
+      : this.t("{{ code }} is your sign-in code", { code: verificationCode });
   }
 
-  protected preview(): string {
-    return this.t("Here’s your link to sign in to {{ appName }}.", {
-      appName: env.APP_NAME,
-    });
+  protected preview({ token }: RenderProps): string {
+    return token
+      ? this.t("Here’s your link to sign in to {{ appName }}.", {
+          appName: env.APP_NAME,
+        })
+      : this.t("Enter your verification code to sign in to {{ appName }}.", {
+          appName: env.APP_NAME,
+        });
   }
 
   protected renderAsText({
@@ -204,6 +253,9 @@ export default class SigninEmail extends BaseEmail<
     teamUrl,
     client,
     verificationCode,
+    cutoffTime,
+    requestTime,
+    device,
   }: RenderProps): string {
     if (token) {
       return `
@@ -211,21 +263,37 @@ ${this.t("Use the link below to sign in")}:
 
 ${this.signinLink(teamUrl, token, client)}
 
+${this.t("Valid until {{ cutoffTime }}.", { cutoffTime })}
+${this.t("Requested at {{ requestTime }} from {{ device }}.", { requestTime, device })}
+
 ${this.t("If the link expired you can request a new one from your team’s sign-in page at")}: ${teamUrl}
 `;
     }
 
-    return `
-${this.t("Enter this verification code")}: ${verificationCode}
+    return `${verificationCode} — ${this.t("Your sign-in code")}
+
+${this.t("Enter this code on your team’s sign-in page to continue.")}
+
+${this.t("Valid until {{ cutoffTime }}.", { cutoffTime })}
+${this.t("Requested at {{ requestTime }} from {{ device }}.", { requestTime, device })}
 
 ${this.t("If the code expired you can request a new one from your team’s sign-in page at")}: ${teamUrl}
 `;
   }
 
-  protected render({ token, client, teamUrl, verificationCode }: RenderProps) {
+  protected render(props: RenderProps) {
+    const {
+      token,
+      client,
+      teamUrl,
+      verificationCode,
+      cutoffTime,
+      requestTime,
+      device,
+    } = props;
     return (
       <EmailTemplate
-        previewText={this.preview()}
+        previewText={this.preview(props)}
         goToAction={
           token
             ? {
@@ -237,58 +305,67 @@ ${this.t("If the code expired you can request a new one from your team’s sign-
       >
         <Header />
 
-        {token ? (
-          <Body>
-            <Heading>{this.t("Magic Sign-in Link")}</Heading>
-            <p>
-              {this.t("Click the button below to sign in to {{ appName }}.", {
-                appName: env.APP_NAME,
-              })}
-            </p>
-            <EmptySpace height={10} />
-            <p>
-              <Button href={this.signinLink(teamUrl, token, client)}>
-                {this.t("Sign In")}
-              </Button>
-            </p>
-            <EmptySpace height={20} />
-            <p>
-              {this.t(
-                "If the link expired you can request a new one from your team’s sign-in page at"
-              )}
-              : <a href={teamUrl}>{teamUrl}</a>
-            </p>
-          </Body>
-        ) : (
-          <Body>
-            <Heading>{this.t("Sign-in Code")}</Heading>
-            <p>
-              {this.t(
-                "Enter this code on your team’s sign-in page to continue."
-              )}
-            </p>
-            <EmptySpace height={10} />
-            <p
-              style={{
-                fontSize: "24px",
-                letterSpacing: "0.25em",
-                fontWeight: "bold",
-                backgroundColor: "#F9FAFB",
-                padding: "12px",
-                borderRadius: "4px",
-              }}
-            >
-              {verificationCode}
-            </p>
-            <EmptySpace height={20} />
-            <p>
-              {this.t(
-                "If the code expired you can request a new one from your team’s sign-in page at"
-              )}
-              : <a href={teamUrl}>{teamUrl}</a>
-            </p>
-          </Body>
-        )}
+        <Body>
+          {token ? (
+            <>
+              <Heading>{this.t("Magic Sign-in Link")}</Heading>
+              <p>
+                {this.t("Click the button below to sign in to {{ appName }}.", {
+                  appName: env.APP_NAME,
+                })}
+              </p>
+              <EmptySpace height={10} />
+              <p>
+                <Button href={this.signinLink(teamUrl, token, client)}>
+                  {this.t("Sign In")}
+                </Button>
+              </p>
+              <EmptySpace height={20} />
+              <p>
+                {this.t(
+                  "If the link expired you can request a new one from your team’s sign-in page at"
+                )}
+                : <a href={teamUrl}>{teamUrl}</a>
+              </p>
+            </>
+          ) : (
+            <>
+              <Heading>{this.t("Sign-in Code")}</Heading>
+              <p>
+                {this.t(
+                  "Enter this code on your team’s sign-in page to continue."
+                )}
+              </p>
+              <EmptySpace height={10} />
+              <p
+                style={{
+                  fontSize: "24px",
+                  letterSpacing: "0.25em",
+                  fontWeight: "bold",
+                  backgroundColor: "#F9FAFB",
+                  padding: "12px",
+                  borderRadius: "4px",
+                }}
+              >
+                {verificationCode}
+              </p>
+              <EmptySpace height={20} />
+              <p>
+                {this.t(
+                  "If the code expired you can request a new one from your team’s sign-in page at"
+                )}
+                : <a href={teamUrl}>{teamUrl}</a>
+              </p>
+            </>
+          )}
+          <p>{this.t("Valid until {{ cutoffTime }}.", { cutoffTime })}</p>
+          <p>
+            {this.t("Requested at {{ requestTime }} from {{ device }}.", {
+              requestTime,
+              device,
+            })}
+          </p>
+        </Body>
         <Footer />
       </EmailTemplate>
     );

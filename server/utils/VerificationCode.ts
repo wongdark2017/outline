@@ -1,6 +1,8 @@
 import { createHmac, randomInt } from "node:crypto";
 import { Day } from "@shared/utils/time";
 import env from "@server/env";
+import { EmailSigninMethod } from "@shared/types";
+import Metrics from "@server/logging/Metrics";
 import Redis from "@server/storage/redis";
 import { EmailSigninRequest } from "./EmailSigninRequest";
 import type { EmailSigninRequestData } from "./EmailSigninRequest";
@@ -98,11 +100,16 @@ export class VerificationCode {
     code: string
   ): Promise<boolean> {
     if (!/^\d{6}$/.test(code)) {
+      Metrics.increment("authentication.email.verification_failure", {
+        method: EmailSigninMethod.Code,
+        reason: "invalid",
+      });
       return false;
     }
     const keys = EmailSigninRequest.getKeys(teamId, email);
-    const result = await Redis.defaultClient.eval(
-      `if tonumber(redis.call('GET', KEYS[4]) or '0') >= 30 then return 0 end
+    const result = await Redis.defaultClient
+      .eval(
+        `if tonumber(redis.call('GET', KEYS[4]) or '0') >= 30 then return -2 end
        local time = redis.call('TIME')
        local now = tonumber(time[1]) * 1000.0 + math.floor(tonumber(time[2]) / 1000)
        local storedType = redis.call('TYPE', KEYS[1])
@@ -134,16 +141,39 @@ export class VerificationCode {
        if not valid or attempts >= 5 or failures >= 30 then
          redis.call('DEL', KEYS[1])
        end
+       if failures == 30 then return -1 end
        return 0`,
-      4,
-      keys.verifier,
-      keys.latest,
-      keys.attempts,
-      keys.failures,
-      this.digest(teamId, email, code),
-      Day.ms
-    );
-    return result === 1;
+        4,
+        keys.verifier,
+        keys.latest,
+        keys.attempts,
+        keys.failures,
+        this.digest(teamId, email, code),
+        Day.ms
+      )
+      .catch((error: unknown) => {
+        Metrics.increment("authentication.email.verification_failure", {
+          method: EmailSigninMethod.Code,
+          reason: "unavailable",
+        });
+        throw error;
+      });
+    if (result === 1) {
+      Metrics.increment("authentication.email.verification_success", {
+        method: EmailSigninMethod.Code,
+      });
+      return true;
+    }
+    Metrics.increment("authentication.email.verification_failure", {
+      method: EmailSigninMethod.Code,
+      reason: result === -1 || result === -2 ? "locked" : "invalid",
+    });
+    if (result === -1) {
+      Metrics.increment("authentication.email.locked", {
+        method: EmailSigninMethod.Code,
+      });
+    }
+    return false;
   }
 
   /**

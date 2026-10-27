@@ -1,6 +1,8 @@
 // @vitest-isolate true
 import { randomUUID } from "node:crypto";
 import { Day } from "@shared/utils/time";
+import { EmailSigninMethod } from "@shared/types";
+import Metrics from "@server/logging/Metrics";
 import Redis from "@server/storage/redis";
 import { EmailSigninRequest } from "./EmailSigninRequest";
 import type { EmailSigninRequestData } from "./EmailSigninRequest";
@@ -281,9 +283,96 @@ describe("VerificationCode", () => {
     const keys = EmailSigninRequest.getKeys(request.teamId, request.email);
     expect(await redis.get(keys.attempts)).toBe("1");
     expect(await redis.get(keys.failures)).toBe("1");
+    const increment = vi.spyOn(Metrics, "increment");
     vi.spyOn(redis, "eval").mockRejectedValueOnce(new Error("unavailable"));
     await expect(
       VerificationCode.verify(request.teamId, request.email, "123456")
     ).rejects.toThrow("unavailable");
+    expect(increment.mock.calls).toEqual([
+      [
+        "authentication.email.verification_failure",
+        { method: EmailSigninMethod.Code, reason: "unavailable" },
+      ],
+    ]);
+  });
+
+  it("records one-time verification outcomes with bounded constant tags", async () => {
+    const increment = vi.spyOn(Metrics, "increment");
+    await VerificationCode.publish(request, "123456");
+    expect(
+      await VerificationCode.verify(request.teamId, request.email, "invalid")
+    ).toBe(false);
+    expect(
+      await VerificationCode.verify(request.teamId, request.email, "000000")
+    ).toBe(false);
+    expect(
+      await VerificationCode.verify(request.teamId, request.email, "123456")
+    ).toBe(true);
+    expect(
+      await VerificationCode.verify(request.teamId, request.email, "123456")
+    ).toBe(false);
+    expect(increment.mock.calls).toEqual([
+      [
+        "authentication.email.verification_failure",
+        { method: EmailSigninMethod.Code, reason: "invalid" },
+      ],
+      [
+        "authentication.email.verification_failure",
+        { method: EmailSigninMethod.Code, reason: "invalid" },
+      ],
+      [
+        "authentication.email.verification_success",
+        { method: EmailSigninMethod.Code },
+      ],
+      [
+        "authentication.email.verification_failure",
+        { method: EmailSigninMethod.Code, reason: "invalid" },
+      ],
+    ]);
+  });
+
+  it("emits exactly one lock event for each atomic daily-threshold transition", async () => {
+    const increment = vi.spyOn(Metrics, "increment");
+    for (let i = 0; i < 35; i++) {
+      expect(
+        await VerificationCode.verify(request.teamId, request.email, "000000")
+      ).toBe(false);
+    }
+    expect(
+      increment.mock.calls.filter(
+        ([name]) => name === "authentication.email.locked"
+      )
+    ).toEqual([
+      ["authentication.email.locked", { method: EmailSigninMethod.Code }],
+    ]);
+    expect(
+      increment.mock.calls.filter(
+        ([name]) => name === "authentication.email.verification_failure"
+      )
+    ).toHaveLength(35);
+    const keys = EmailSigninRequest.getKeys(request.teamId, request.email);
+    expect(await redis.get(keys.failures)).toBe("30");
+    now += Day.ms;
+    for (let i = 0; i < 30; i++) {
+      await VerificationCode.verify(request.teamId, request.email, "000000");
+    }
+    expect(
+      increment.mock.calls.filter(
+        ([name]) => name === "authentication.email.locked"
+      )
+    ).toHaveLength(2);
+    expect(await redis.get(keys.failures)).toBe("30");
+    for (const [name, tags] of increment.mock.calls) {
+      expect(name).toMatch(
+        /^authentication\.email\.(verification_failure|locked)$/
+      );
+      expect(Object.keys(tags ?? {})).toEqual(
+        name.endsWith("locked") ? ["method"] : ["method", "reason"]
+      );
+      expect(tags?.method).toBe(EmailSigninMethod.Code);
+      if (tags?.reason) {
+        expect(["invalid", "locked"]).toContain(tags.reason);
+      }
+    }
   });
 });

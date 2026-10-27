@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import Router from "@koa/router";
+import httpErrors from "http-errors";
 import {
   Client,
   EmailSigninMethod,
@@ -10,6 +11,7 @@ import SigninEmail from "@server/emails/templates/SigninEmail";
 import WelcomeEmail from "@server/emails/templates/WelcomeEmail";
 import { AuthorizationError } from "@server/errors";
 import Logger from "@server/logging/Logger";
+import Metrics from "@server/logging/Metrics";
 import { rateLimiter } from "@server/middlewares/rateLimiter";
 import validate from "@server/middlewares/validate";
 import { User, Team } from "@server/models";
@@ -58,6 +60,10 @@ router.post(
 
     const response = { success: true, method, requestedAt };
     if (!user || user.isSuspended || team.isSuspended) {
+      Metrics.increment("authentication.email.skipped", {
+        method,
+        reason: user ? "ineligible" : "unknown",
+      });
       ctx.body = response;
       return;
     }
@@ -94,8 +100,18 @@ router.post(
           requestIp: ctx.request.ip,
           userAgent: ctx.get("user-agent").slice(0, 512),
         }).schedule();
+      } else {
+        Metrics.increment("authentication.email.skipped", {
+          method,
+          reason: "capped_or_cooldown",
+        });
       }
     } catch (error) {
+      Metrics.increment("authentication.email.skipped", {
+        method,
+        reason: "unavailable",
+      });
+
       // Cleanup must never erase a request admitted by another interface call.
       try {
         await EmailSigninRequest.clear(request);
@@ -166,6 +182,9 @@ const emailCallback = async (ctx: APIContext<T.EmailCallbackReq>) => {
   try {
     if (token) {
       user = await getUserForEmailSigninToken(ctx, token);
+      Metrics.increment("authentication.email.verification_success", {
+        method: EmailSigninMethod.Link,
+      });
     } else if (code && email) {
       const team = await getTeamFromContext(ctx, { includeOAuthState: false });
 
@@ -193,6 +212,15 @@ const emailCallback = async (ctx: APIContext<T.EmailCallbackReq>) => {
       return;
     }
   } catch (error) {
+    if (token) {
+      Metrics.increment("authentication.email.verification_failure", {
+        method: EmailSigninMethod.Link,
+        reason:
+          httpErrors.isHttpError(error) && error.status === 401
+            ? "invalid"
+            : "unavailable",
+      });
+    }
     const safeError = createEmailSigninError("callback", error);
     Logger.debug("authentication", safeError.message, {
       name: safeError.name,

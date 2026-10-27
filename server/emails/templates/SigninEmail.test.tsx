@@ -1,8 +1,12 @@
+// @vitest-isolate true
 import { randomUUID } from "node:crypto";
+import i18next from "i18next";
+import { renderToStaticMarkup } from "react-dom/server";
 import { z } from "zod";
 import { Client, EmailSigninMethod } from "@shared/types";
 import mailer from "@server/emails/mailer";
 import Logger from "@server/logging/Logger";
+import Metrics from "@server/logging/Metrics";
 import { AuthenticationProvider } from "@server/models";
 import { taskQueue } from "@server/queues";
 import Redis from "@server/storage/redis";
@@ -43,6 +47,15 @@ async function buildRequest(method = EmailSigninMethod.Code) {
   await EmailSigninRequest.admit(request);
   return { team, user, props, request };
 }
+
+beforeAll(async () => {
+  await i18next.init({
+    lng: "en-US",
+    fallbackLng: "en-US",
+    resources: { "en-US": { translation: {} } },
+    interpolation: { escapeValue: false },
+  });
+});
 
 beforeEach(async () => {
   await Redis.defaultClient.flushall();
@@ -113,6 +126,7 @@ describe("SigninEmail", () => {
       .mockRejectedValueOnce(new Error("SMTP failed with 123456"))
       .mockResolvedValueOnce();
     const key = EmailSigninRequest.getKeys(props.teamId, props.to).hourly;
+    const increment = vi.spyOn(Metrics, "increment");
 
     await expect(new SigninEmail(props).send()).rejects.toThrow(
       "Sign-in email task failed"
@@ -122,6 +136,14 @@ describe("SigninEmail", () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(generate).toHaveBeenCalledTimes(2);
     expect(await Redis.defaultClient.get(key)).toBe("1");
+    expect(
+      increment.mock.calls.filter(
+        ([name]) => name === "authentication.email.issued"
+      )
+    ).toEqual([
+      ["authentication.email.issued", { method: EmailSigninMethod.Code }],
+      ["authentication.email.issued", { method: EmailSigninMethod.Code }],
+    ]);
     expect(
       await VerificationCode.verify(props.teamId, props.to, "123456")
     ).toBe(false);
@@ -167,6 +189,7 @@ describe("SigninEmail", () => {
       const info = vi.spyOn(Logger, "info");
       const generate = vi.spyOn(VerificationCode, "generate");
       const send = vi.spyOn(mailer, "sendMail").mockResolvedValue();
+      const increment = vi.spyOn(Metrics, "increment");
       if (kind === "stale") {
         await Redis.defaultClient.set(
           EmailSigninRequest.getKeys(props.teamId, props.to).latest,
@@ -189,6 +212,14 @@ describe("SigninEmail", () => {
         templateName: "SigninEmail",
         reason: kind === "legacy" ? "invalid_request" : "superseded_or_expired",
       });
+      expect(increment).toHaveBeenCalledWith("authentication.email.skipped", {
+        method: EmailSigninMethod.Code,
+        reason: kind === "legacy" ? "invalid_request" : "superseded_or_expired",
+      });
+      expect(increment).not.toHaveBeenCalledWith(
+        "authentication.email.issued",
+        expect.anything()
+      );
       const logs = JSON.stringify(info.mock.calls);
       for (const privateValue of [
         props.to,
@@ -272,6 +303,7 @@ describe("SigninEmail", () => {
     const generate = vi.spyOn(VerificationCode, "generate");
     const send = vi.spyOn(mailer, "sendMail").mockResolvedValue();
     const info = vi.spyOn(Logger, "info");
+    const increment = vi.spyOn(Metrics, "increment");
     await new SigninEmail(props).send();
     expect(generate).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
@@ -279,6 +311,14 @@ describe("SigninEmail", () => {
       templateName: "SigninEmail",
       reason: "daily_locked",
     });
+    expect(increment).toHaveBeenCalledWith("authentication.email.skipped", {
+      method: EmailSigninMethod.Code,
+      reason: "daily_locked",
+    });
+    expect(increment).not.toHaveBeenCalledWith(
+      "authentication.email.locked",
+      expect.anything()
+    );
   });
 
   it.each([
@@ -499,5 +539,75 @@ describe("SigninEmail", () => {
       "Email OrdinaryEmail not sent due to beforeSend hook",
       { to: "ordinary@example.com" }
     );
+  });
+
+  it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+    "renders complete %s copy with an absolute cutoff and safe metric tags",
+    async (method) => {
+      const { props, user } = await buildRequest(method);
+      await user.update({ timezone: "Asia/Shanghai" });
+      props.language = "en_US";
+      props.userAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36 Edg/130.0";
+      vi.spyOn(VerificationCode, "generate").mockReturnValue("123456");
+      const send = vi.spyOn(mailer, "sendMail").mockResolvedValue();
+      const increment = vi.spyOn(Metrics, "increment");
+      await new SigninEmail(props).send();
+
+      const message = send.mock.calls[0][0];
+      const html = renderToStaticMarkup(message.component);
+      expect(message.tags).toEqual({
+        category: EmailMessageCategory.Authentication,
+        template: "SigninEmail",
+      });
+      expect(message.text).toContain("Valid until ");
+      expect(message.text).toContain("Requested at ");
+      expect(message.text).toContain("GMT+08:00 (Asia/Shanghai)");
+      expect(message.text).toContain("Edge on Windows");
+      expect(html).toContain("Valid until ");
+      expect(html).toContain("Requested at ");
+      expect(html).toContain("GMT+08:00 (Asia/Shanghai)");
+      expect(html).toContain("Edge on Windows");
+      if (method === EmailSigninMethod.Code) {
+        expect(message.subject).toBe("123456 is your sign-in code");
+        expect(message.text?.startsWith("123456")).toBe(true);
+        expect(message.previewText).toContain("verification code");
+        expect(html).toContain("123456");
+        expect(message.text).not.toContain("token=");
+        expect(html).not.toContain("token=");
+      } else {
+        expect(message.subject).toBe("Magic Sign-in Link");
+        expect(message.previewText).toContain("link to sign in");
+        expect(message.text).toContain("token=");
+        expect(html).toContain("token=");
+        expect(html).toContain("Sign In");
+        expect(message.text).not.toContain("123456");
+      }
+      expect(increment.mock.calls).toContainEqual([
+        "authentication.email.issued",
+        { method },
+      ]);
+      expect(
+        increment.mock.calls.filter(([name]) =>
+          name.startsWith("authentication.email.")
+        )
+      ).toEqual([["authentication.email.issued", { method }]]);
+    }
+  );
+
+  it("uses unknown-device and UTC fallbacks in both email bodies", async () => {
+    const { props, user } = await buildRequest();
+    await user.update({ timezone: "Invalid/Zone" });
+    const send = vi.spyOn(mailer, "sendMail").mockResolvedValue();
+
+    await new SigninEmail(props).send();
+
+    const message = send.mock.calls[0][0];
+    expect(message.text).toContain("Unknown device");
+    expect(message.text).toMatch(/GMT(?:\+00:00)? \(UTC\)/);
+    const html = renderToStaticMarkup(message.component);
+    expect(html).toContain("Unknown device");
+    expect(html).toMatch(/GMT(?:\+00:00)? \(UTC\)/);
+    expect(html).not.toContain(props.userAgent);
   });
 });
