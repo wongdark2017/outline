@@ -219,4 +219,82 @@ describe("explicit email sign-in preference persistence", () => {
       expect(team.emailSigninMethod).toBe(method);
     }
   );
+
+  it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+    "removes explicit %s on reset and follows later installation defaults",
+    async (method) => {
+      const team = await buildTeam({
+        preferences: {
+          [TeamPreference.EmailSigninMethod]: method,
+          [TeamPreference.PublicBranding]: true,
+        },
+      });
+      const user = await buildUser({ teamId: team.id });
+      await withAPIContext(user, (ctx) =>
+        teamUpdater(ctx, {
+          params: {
+            preferences: {
+              [TeamPreference.EmailSigninMethod]: null,
+              [TeamPreference.ViewersCanExport]: false,
+            },
+          },
+          user,
+          team,
+        })
+      );
+      await team.reload();
+      expect(team.preferences).toMatchObject({
+        [TeamPreference.PublicBranding]: true,
+        [TeamPreference.ViewersCanExport]: false,
+      });
+      expect(team.preferences).not.toHaveProperty(
+        TeamPreference.EmailSigninMethod
+      );
+      for (const fallback of Object.values(EmailSigninMethod)) {
+        env.EMAIL_SIGNIN_DEFAULT_METHOD = fallback;
+        expect(team.emailSigninMethod).toBe(fallback);
+      }
+    }
+  );
+
+  it("preserves the explicit method when its field is omitted", async () => {
+    const team = await buildTeam({
+      preferences: {
+        [TeamPreference.EmailSigninMethod]: EmailSigninMethod.Link,
+      },
+    });
+    const user = await buildUser({ teamId: team.id });
+    await withAPIContext(user, (ctx) =>
+      teamUpdater(ctx, {
+        params: { preferences: { [TeamPreference.PublicBranding]: true } },
+        user,
+        team,
+      })
+    );
+    await team.reload();
+    expect(team.preferences).toMatchObject({
+      [TeamPreference.EmailSigninMethod]: EmailSigninMethod.Link,
+      [TeamPreference.PublicBranding]: true,
+    });
+  });
+
+  it("keeps an inherited method absent when reset repeatedly", async () => {
+    const team = await buildTeam({
+      preferences: { [TeamPreference.PublicBranding]: true },
+    });
+    const originalPreferences = { ...team.preferences };
+    const user = await buildUser({ teamId: team.id });
+    await withAPIContext(user, (ctx) =>
+      teamUpdater(ctx, {
+        params: { preferences: { [TeamPreference.EmailSigninMethod]: null } },
+        user,
+        team,
+      })
+    );
+    await team.reload();
+    expect(team.preferences).toEqual(originalPreferences);
+    expect(team.preferences).not.toHaveProperty(
+      TeamPreference.EmailSigninMethod
+    );
+  });
 });

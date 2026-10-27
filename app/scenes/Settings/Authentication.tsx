@@ -4,6 +4,7 @@ import * as React from "react";
 import { useTranslation, Trans } from "react-i18next";
 import { toast } from "sonner";
 import { EmailSigninMethod, TeamPreference } from "@shared/types";
+import { resolveEmailSigninMethod } from "@shared/utils/emailSigninMethod";
 import { errToString } from "@shared/utils/error";
 import ConfirmationDialog from "~/components/ConfirmationDialog";
 import Flex from "~/components/Flex";
@@ -32,6 +33,8 @@ import { ConnectedIcon } from "~/components/Icons/ConnectedIcon";
 import { client } from "~/utils/ApiClient";
 import { useTheme } from "styled-components";
 import { VStack } from "~/components/primitives/VStack";
+
+const defaultEmailSigninOption = "default";
 
 function Authentication() {
   const { authenticationProviders, dialogs } = useStores();
@@ -81,6 +84,7 @@ function Authentication() {
   const handleEmailSigninMethodChange = React.useCallback(
     async (method: string) => {
       if (
+        method !== defaultEmailSigninOption &&
         method !== EmailSigninMethod.Code &&
         method !== EmailSigninMethod.Link
       ) {
@@ -90,7 +94,8 @@ function Authentication() {
         await team.save({
           preferences: {
             ...team.preferences,
-            [TeamPreference.EmailSigninMethod]: method,
+            [TeamPreference.EmailSigninMethod]:
+              method === defaultEmailSigninOption ? null : method,
           },
         });
         toast.success(t("Settings saved"));
@@ -101,8 +106,22 @@ function Authentication() {
     [team, t]
   );
 
+  const defaultEmailSigninMethod = resolveEmailSigninMethod(
+    undefined,
+    env.EMAIL_SIGNIN_DEFAULT_METHOD
+  );
   const emailSigninOptions = React.useMemo<Option[]>(
     () => [
+      {
+        type: "item",
+        value: defaultEmailSigninOption,
+        label: t("Default (currently {{ method }})", {
+          method:
+            defaultEmailSigninMethod === EmailSigninMethod.Code
+              ? t("Verification code")
+              : t("Magic link"),
+        }),
+      },
       {
         type: "item",
         value: EmailSigninMethod.Code,
@@ -110,7 +129,7 @@ function Authentication() {
       },
       { type: "item", value: EmailSigninMethod.Link, label: t("Magic link") },
     ],
-    [t]
+    [defaultEmailSigninMethod, t]
   );
 
   const handleToggleProvider = React.useCallback(
@@ -397,12 +416,9 @@ function Authentication() {
           id={TeamPreference.EmailSigninMethod}
           label={t("Email sign-in method")}
           labelHidden
-          value={team.preferences?.[TeamPreference.EmailSigninMethod] ?? ""}
-          displayValue={(selectedOption) =>
-            selectedOption?.label ??
-            (team.emailSigninMethod === EmailSigninMethod.Code
-              ? t("Verification code")
-              : t("Magic link"))
+          value={
+            team.preferences?.[TeamPreference.EmailSigninMethod] ??
+            defaultEmailSigninOption
           }
           options={emailSigninOptions}
           onChange={handleEmailSigninMethodChange}

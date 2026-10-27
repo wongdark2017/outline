@@ -392,7 +392,7 @@ describe("email sign-in method updates", () => {
     }
   );
 
-  it.each(["invalid", "CODE", true, null])(
+  it.each(["invalid", "CODE", "default", "null", true, 0, {}, []])(
     "rejects the invalid method %j",
     async (method) => {
       const admin = await buildAdmin();
@@ -402,6 +402,67 @@ describe("email sign-in method updates", () => {
       expect(res.status).toBe(400);
     }
   );
+
+  it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+    "allows an administrator to reset explicit %s while preserving other preferences",
+    async (method) => {
+      const team = await buildTeam({
+        preferences: {
+          [TeamPreference.EmailSigninMethod]: method,
+          [TeamPreference.PublicBranding]: true,
+        },
+      });
+      const expectedPreferences = { ...team.preferences };
+      delete expectedPreferences[TeamPreference.EmailSigninMethod];
+      const admin = await buildAdmin({ teamId: team.id });
+      const res = await server.post("/api/teams.update", admin, {
+        body: { preferences: { [TeamPreference.EmailSigninMethod]: null } },
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.data.preferences).toEqual(expectedPreferences);
+      await team.reload();
+      expect(team.preferences).toEqual(expectedPreferences);
+      expect(team.preferences).not.toHaveProperty(
+        TeamPreference.EmailSigninMethod
+      );
+    }
+  );
+
+  it("preserves an explicit method when the update omits it", async () => {
+    const team = await buildTeam({
+      preferences: {
+        [TeamPreference.EmailSigninMethod]: EmailSigninMethod.Link,
+      },
+    });
+    const admin = await buildAdmin({ teamId: team.id });
+    const res = await server.post("/api/teams.update", admin, {
+      body: { preferences: { [TeamPreference.PublicBranding]: true } },
+    });
+    expect(res.status).toBe(200);
+    await team.reload();
+    expect(team.preferences).toMatchObject({
+      [TeamPreference.EmailSigninMethod]: EmailSigninMethod.Link,
+      [TeamPreference.PublicBranding]: true,
+    });
+  });
+
+  it("rejects a non-administrator's reset without changing the override", async () => {
+    const team = await buildTeam({
+      preferences: {
+        [TeamPreference.EmailSigninMethod]: EmailSigninMethod.Link,
+        [TeamPreference.PublicBranding]: true,
+      },
+    });
+    const originalPreferences = { ...team.preferences };
+    const user = await buildUser({ teamId: team.id });
+    const res = await server.post("/api/teams.update", user, {
+      body: { preferences: { [TeamPreference.EmailSigninMethod]: null } },
+    });
+    expect(res.status).toBe(403);
+    await team.reload();
+    expect(team.preferences).toEqual(originalPreferences);
+  });
 
   it("rejects a non-administrator without changing preferences", async () => {
     const user = await buildUser();

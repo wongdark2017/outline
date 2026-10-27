@@ -1259,6 +1259,7 @@
   "Group sync connected": "Group sync connected",
   "Could not connect group sync": "Could not connect group sync",
   "Settings saved": "Settings saved",
+  "Default (currently {{ method }})": "Default (currently {{ method }})",
   "Verification code": "Verification code",
   "Magic link": "Magic link",
   "Are you sure?": "Are you sure?",

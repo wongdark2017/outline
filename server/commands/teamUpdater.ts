@@ -1,5 +1,6 @@
 import { has, isEqual } from "es-toolkit/compat";
 import { TeamPreference } from "@shared/types";
+import type { EmailSigninMethod, TeamPreferences } from "@shared/types";
 import env from "@server/env";
 import { ValidationError } from "@server/errors";
 import type { User } from "@server/models";
@@ -7,7 +8,13 @@ import { Collection, Team, TeamDomain } from "@server/models";
 import type { APIContext } from "@server/types";
 
 type Props = {
-  params: Partial<Omit<Team, "allowedDomains">> & { allowedDomains?: string[] };
+  params: Partial<Omit<Team, "allowedDomains" | "preferences">> & {
+    allowedDomains?: string[];
+    preferences?: Omit<TeamPreferences, TeamPreference.EmailSigninMethod> & {
+      /** Null clears the override; persisted preferences never contain null. */
+      [TeamPreference.EmailSigninMethod]?: EmailSigninMethod | null;
+    };
+  };
   user: User;
   team: Team;
 };
@@ -87,17 +94,29 @@ const teamUpdater = async (ctx: APIContext, { params, user, team }: Props) => {
   }
 
   if (preferences) {
+    const { [TeamPreference.EmailSigninMethod]: method, ...otherPreferences } =
+      preferences;
+
+    if (method === null) {
+      const updatedPreferences = { ...team.preferences };
+      delete updatedPreferences[TeamPreference.EmailSigninMethod];
+      team.preferences = updatedPreferences;
+    } else if (
+      method !== undefined &&
+      method !== team.preferences?.[TeamPreference.EmailSigninMethod]
+    ) {
+      team.setPreference(TeamPreference.EmailSigninMethod, method);
+    }
+
     for (const key of Object.values(TeamPreference)) {
+      if (key === TeamPreference.EmailSigninMethod) {
+        continue;
+      }
       if (
-        has(preferences, key) &&
-        !isEqual(
-          preferences[key],
-          key === TeamPreference.EmailSigninMethod
-            ? team.preferences?.[key]
-            : team.getPreference(key)
-        )
+        has(otherPreferences, key) &&
+        !isEqual(otherPreferences[key], team.getPreference(key))
       ) {
-        team.setPreference(key, preferences[key]);
+        team.setPreference(key, otherPreferences[key]);
       }
     }
   }

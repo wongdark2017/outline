@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import i18next from "i18next";
 import { renderToStaticMarkup } from "react-dom/server";
 import { z } from "zod";
+import chineseTranslations from "@shared/i18n/locales/zh_CN/translation.json";
 import { Client, EmailSigninMethod } from "@shared/types";
 import mailer from "@server/emails/mailer";
 import Logger from "@server/logging/Logger";
@@ -52,8 +53,12 @@ beforeAll(async () => {
   await i18next.init({
     lng: "en-US",
     fallbackLng: "en-US",
-    resources: { "en-US": { translation: {} } },
+    resources: {
+      "en-US": { translation: {} },
+      "zh-CN": { translation: chineseTranslations },
+    },
     interpolation: { escapeValue: false },
+    keySeparator: false,
   });
 });
 
@@ -592,6 +597,47 @@ describe("SigninEmail", () => {
           name.startsWith("authentication.email.")
         )
       ).toEqual([["authentication.email.issued", { method }]]);
+    }
+  );
+
+  it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+    "renders Chinese %s mail with interpolated device and minute-only times",
+    async (method) => {
+      const { props, user } = await buildRequest(method);
+      await user.update({ timezone: "Asia/Shanghai" });
+      props.language = "zh_CN";
+      props.userAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36";
+      vi.spyOn(VerificationCode, "generate").mockReturnValue("123456");
+      const send = vi.spyOn(mailer, "sendMail").mockResolvedValue();
+
+      await new SigninEmail(props).send();
+
+      const message = send.mock.calls[0][0];
+      const html = renderToStaticMarkup(message.component);
+      for (const body of [message.text, html]) {
+        expect(body).toContain("前有效。");
+        expect(body).toContain("请求时间：");
+        expect(body).toContain("设备：Windows 上的 Chrome。");
+        expect(body).toContain("GMT+08:00");
+        expect(body).toContain("(Asia/Shanghai)");
+        expect(body).not.toMatch(/\d{2}:\d{2}:\d{2}/);
+        expect(body).not.toContain("{{");
+        expect(body).not.toContain("Valid until");
+      }
+      if (method === EmailSigninMethod.Code) {
+        expect(message.subject).toBe("123456 是您的登录验证码");
+        expect(message.text?.startsWith("123456 — 您的登录验证码")).toBe(true);
+        expect(message.previewText).toContain("输入验证码以登录");
+        expect(html).toContain("123456");
+        expect(message.text).not.toContain("token=");
+      } else {
+        expect(message.subject).toBe("魔法登录链接");
+        expect(message.previewText).toContain("这是您登录");
+        expect(message.text).toContain("token=");
+        expect(html).toContain("token=");
+        expect(message.text).not.toContain("123456");
+      }
     }
   );
 

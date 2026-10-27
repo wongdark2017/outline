@@ -35,7 +35,7 @@ export function getEmailSigninDevice(userAgent: string): EmailSigninDevice {
 }
 
 /**
- * Formats an absolute email request time with an explicit date and time zone.
+ * Formats an absolute email request time to minutes with its date and time zone.
  *
  * @param timestamp the original request or credential cutoff in milliseconds.
  * @param timezone the live user's preferred time zone, falling back to UTC.
@@ -71,7 +71,6 @@ export function formatEmailSigninTime(
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
-    second: "2-digit",
     hourCycle: "h23",
     timeZoneName: "longOffset",
   }).format(timestamp);

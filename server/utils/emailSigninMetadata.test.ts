@@ -74,23 +74,33 @@ describe("getEmailSigninDevice", () => {
 });
 
 describe("formatEmailSigninTime", () => {
-  it("shows a date, UTC offset and the user's zone across midnight", () => {
-    const request = Date.parse("2026-12-31T15:55:00Z");
+  it("omits seconds without rounding the request time or cutoff", () => {
+    const request = Date.parse("2026-10-27T10:12:59.999Z");
     expect(formatEmailSigninTime(request, "Asia/Shanghai", "en_US")).toBe(
-      "Dec 31, 2026, 23:55:00 GMT+08:00 (Asia/Shanghai)"
+      "Oct 27, 2026, 18:12 GMT+08:00 (Asia/Shanghai)"
     );
     expect(
       formatEmailSigninTime(request + 600000, "Asia/Shanghai", "en_US")
-    ).toBe("Jan 1, 2027, 00:05:00 GMT+08:00 (Asia/Shanghai)");
+    ).toBe("Oct 27, 2026, 18:22 GMT+08:00 (Asia/Shanghai)");
+  });
+
+  it("shows a date, UTC offset and the user's zone across midnight", () => {
+    const request = Date.parse("2026-12-31T15:55:00Z");
+    expect(formatEmailSigninTime(request, "Asia/Shanghai", "en_US")).toBe(
+      "Dec 31, 2026, 23:55 GMT+08:00 (Asia/Shanghai)"
+    );
+    expect(
+      formatEmailSigninTime(request + 600000, "Asia/Shanghai", "en_US")
+    ).toBe("Jan 1, 2027, 00:05 GMT+08:00 (Asia/Shanghai)");
   });
 
   it("formats each side of a daylight-saving transition with its own offset", () => {
     const request = Date.parse("2026-11-01T05:55:00Z");
     expect(formatEmailSigninTime(request, "America/New_York")).toBe(
-      "Nov 1, 2026, 01:55:00 GMT-04:00 (America/New_York)"
+      "Nov 1, 2026, 01:55 GMT-04:00 (America/New_York)"
     );
     expect(formatEmailSigninTime(request + 600000, "America/New_York")).toBe(
-      "Nov 1, 2026, 01:05:00 GMT-05:00 (America/New_York)"
+      "Nov 1, 2026, 01:05 GMT-05:00 (America/New_York)"
     );
   });
 
@@ -99,7 +109,7 @@ describe("formatEmailSigninTime", () => {
     (timezone) => {
       expect(
         formatEmailSigninTime(Date.parse("2026-10-27T10:02:00Z"), timezone)
-      ).toMatch(/^Oct 27, 2026, 10:02:00 GMT(?:\+00:00)? \(UTC\)$/);
+      ).toMatch(/^Oct 27, 2026, 10:02 GMT(?:\+00:00)? \(UTC\)$/);
     }
   );
 
@@ -107,7 +117,7 @@ describe("formatEmailSigninTime", () => {
     const request = Date.parse("2026-01-02T10:00:00Z");
     expect(formatEmailSigninTime(request, "UTC", "fr_FR")).toContain("janv.");
     expect(formatEmailSigninTime(request, "UTC", "not a locale")).toMatch(
-      /^Jan 2, 2026, 10:00:00 GMT(?:\+00:00)? \(UTC\)$/
+      /^Jan 2, 2026, 10:00 GMT(?:\+00:00)? \(UTC\)$/
     );
   });
 
@@ -116,7 +126,7 @@ describe("formatEmailSigninTime", () => {
     process.env.TZ = "Pacific/Honolulu";
     try {
       expect(formatEmailSigninTime(Date.parse("2026-01-02T10:00:00Z"))).toMatch(
-        /^Jan 2, 2026, 10:00:00 GMT(?:\+00:00)? \(UTC\)$/
+        /^Jan 2, 2026, 10:00 GMT(?:\+00:00)? \(UTC\)$/
       );
     } finally {
       if (previous === undefined) {
