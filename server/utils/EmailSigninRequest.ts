@@ -1,5 +1,4 @@
-import { Minute, Hour, Second } from "@shared/utils/time";
-import env from "@server/env";
+import { Minute, Second } from "@shared/utils/time";
 import Redis from "@server/storage/redis";
 
 /** Server-owned identity and request time of a queued email sign-in. */
@@ -42,14 +41,12 @@ export class EmailSigninRequest {
       verifier: `email_signin_verifier:${scope}`,
       attempts: `email_signin_attempts:${scope}`,
       failures: `email_signin_failures:${scope}`,
-      cooldown: `email_signin_cooldown:${scope}`,
-      hourly: `email_signin_hourly:${scope}`,
       legacyVerifier: `email_verification_code:${scope}`,
     };
   }
 
   /**
-   * Supersedes the old OTP atomically, enforcing configured Code/Link limits.
+   * Records the latest request and invalidates its predecessor atomically.
    *
    * @param request the server-owned request identity and timestamp.
    * @returns whether the request was admitted for enqueue.
@@ -65,28 +62,16 @@ export class EmailSigninRequest {
        local now = tonumber(time[1]) * 1000.0 + math.floor(tonumber(time[2]) / 1000)
        local remaining = tonumber(ARGV[2]) - now
        if remaining <= 0 then return 0 end
-       if ARGV[5] == '1' then
-         if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
-         if tonumber(redis.call('GET', KEYS[2]) or '0') >= 5 then return 0 end
-         local count = redis.call('INCR', KEYS[2])
-         if count == 1 then redis.call('PEXPIRE', KEYS[2], ARGV[4]) end
-         redis.call('SET', KEYS[1], '1', 'PX', ARGV[3])
-       end
-       redis.call('SET', KEYS[3], ARGV[1], 'PX', remaining)
-       redis.call('DEL', KEYS[4], KEYS[5], KEYS[6])
+       redis.call('SET', KEYS[1], ARGV[1], 'PX', remaining)
+       redis.call('DEL', KEYS[2], KEYS[3], KEYS[4])
        return 1`,
-      6,
-      keys.cooldown,
-      keys.hourly,
+      4,
       keys.latest,
       keys.verifier,
       keys.attempts,
       keys.legacyVerifier,
       request.requestId,
-      this.getDeadline(request.requestedAt),
-      Minute.ms,
-      Hour.ms,
-      env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED ? 1 : 0
+      this.getDeadline(request.requestedAt)
     );
     return result === 1;
   }

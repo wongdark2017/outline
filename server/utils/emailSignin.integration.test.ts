@@ -126,8 +126,7 @@ describe.skipIf(!optedIn || !redisUrl)(
       await Code.verify(request.teamId, request.email, "000000");
       const keys = Request.getKeys(request.teamId, request.email);
 
-      // The old worker is paused after precheck; allow a new admitted resend fixture.
-      await first.del(keys.cooldown);
+      // The old worker is paused after precheck while another request is admitted.
       const next = {
         ...request,
         requestId: randomUUID(),
@@ -152,7 +151,7 @@ describe.skipIf(!optedIn || !redisUrl)(
       expect(await Code.verify(next.teamId, next.email, "654321")).toBe(true);
     });
 
-    it("reserves the common email quota only once under contention", async (context) => {
+    it("admits concurrent requests while retaining exactly one latest identity", async (context) => {
       const [first, second] = clients;
       if (!reachable || !first || !second) {
         return context.skip(
@@ -163,14 +162,19 @@ describe.skipIf(!optedIn || !redisUrl)(
         .spyOn(Adapter, "defaultClient", "get")
         .mockReturnValue(first);
       getter.mockReturnValueOnce(first).mockReturnValueOnce(second);
+      const next = { ...request, requestId: randomUUID() };
       const results = await Promise.all([
         Request.admit(request),
-        Request.admit({ ...request, requestId: randomUUID() }),
+        Request.admit(next),
       ]);
-      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(results).toEqual([true, true]);
+      const latest = await first.get(
+        Request.getKeys(request.teamId, request.email).latest
+      );
+      expect([request.requestId, next.requestId]).toContain(latest);
       expect(
-        await first.get(Request.getKeys(request.teamId, request.email).hourly)
-      ).toBe("1");
+        await Promise.all([Request.isCurrent(request), Request.isCurrent(next)])
+      ).toEqual([latest === request.requestId, latest === next.requestId]);
     });
   }
 );

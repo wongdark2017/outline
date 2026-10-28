@@ -81,7 +81,6 @@ beforeEach(() => {
   window.env.URL = "http://localhost";
   browser.isPWA = false;
   delete env.EMAIL_SIGNIN_DEFAULT_METHOD;
-  delete env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED;
   auth.config.providers = [
     { id: "email", name: "Email", authUrl: "/auth/email" },
   ];
@@ -96,7 +95,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  delete env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED;
   await act(async () => root.unmount());
   container.remove();
   vi.useRealTimers();
@@ -182,7 +180,7 @@ it.each([
     await renderLogin();
     await requestEmail();
     expect(!!container.querySelector('input[name="code"]')).toBe(hasCode);
-    expect(button("Resend email in 60s").disabled).toBe(true);
+    expect(button("Resend email").disabled).toBe(false);
     expect(client.post).toHaveBeenCalledWith(
       "http://localhost/auth/email",
       expect.objectContaining({ preferOTP: false })
@@ -202,9 +200,8 @@ it("preserves the forceOTP upgrade request and displays the returned code method
 });
 
 it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
-  "allows immediate %s resends with sending limits disabled and prevents duplicate in-flight requests",
+  "allows immediate %s resends and prevents duplicate in-flight requests",
   async (method) => {
-    env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED = false;
     const result = { ...response, method };
     let complete: (value: typeof result) => void = () => {
       throw new Error("Missing resend resolver");
@@ -281,12 +278,10 @@ it.each([-300_000, 300_000])(
     seedPending();
     vi.setSystemTime(serverTime + offset + 59_000);
     await renderLogin();
-    expect(button("Resend email in 1s").disabled).toBe(true);
+    expect(button("Resend email").disabled).toBe(false);
     await act(async () => vi.advanceTimersByTime(1000));
     expect(button("Resend email").disabled).toBe(false);
-    expect(container.querySelector('[role="status"]')?.textContent).toContain(
-      "now resend"
-    );
+    expect(container.textContent).not.toContain("Resend email in");
 
     vi.setSystemTime(serverTime + offset + 599_000);
     await act(async () => window.dispatchEvent(new Event("focus")));
@@ -482,7 +477,7 @@ it("preserves resend counts, restarts local timers and shows neutral help after 
     receivedAtLocal: serverTime + 60_000,
     requestedAt: serverTime + 300_000,
   });
-  expect(button("Resend email in 60s").disabled).toBe(true);
+  expect(button("Resend email").disabled).toBe(false);
   expect(container.textContent).toContain(
     "Still haven’t received it? Check spam or try again later."
   );

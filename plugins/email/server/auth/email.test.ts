@@ -317,7 +317,7 @@ describe("credential-free sign-in admission", () => {
     return { team, user: Object.assign(user, { email: user.email }), headers };
   }
 
-  it("returns the same method/timestamp shape for known, unknown and suppressed requests", async () => {
+  it("returns the same method/timestamp shape for known, unknown and repeated requests", async () => {
     const { user, headers } = await setup();
     const add = vi.spyOn(taskQueue(), "add");
     const generate = vi.spyOn(VerificationCode, "generate");
@@ -338,7 +338,7 @@ describe("credential-free sign-in admission", () => {
         requestedAt: expect.any(Number),
       });
     }
-    expect(add).toHaveBeenCalledOnce();
+    expect(add).toHaveBeenCalledTimes(2);
     expect(generate).not.toHaveBeenCalled();
     expect(
       increment.mock.calls.filter(([name]) =>
@@ -348,10 +348,6 @@ describe("credential-free sign-in admission", () => {
       [
         "authentication.email.skipped",
         { method: EmailSigninMethod.Code, reason: "unknown" },
-      ],
-      [
-        "authentication.email.skipped",
-        { method: EmailSigninMethod.Code, reason: "capped_or_cooldown" },
       ],
     ]);
     const payload = queueEnvelopeSchema.parse(add.mock.calls[0][0]).props.props;
@@ -402,7 +398,7 @@ describe("credential-free sign-in admission", () => {
     ).toMatchObject({ method: EmailSigninMethod.Code });
   });
 
-  it("shares the explicit Link cooldown with a Code upgrade", async () => {
+  it("immediately queues a Code upgrade after an explicit Link request", async () => {
     const { team, user, headers } = await setup();
     await team.update({
       preferences: {
@@ -433,8 +429,56 @@ describe("credential-free sign-in admission", () => {
       success: true,
       method: EmailSigninMethod.Code,
     });
-    expect(add).toHaveBeenCalledOnce();
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(
+      queueEnvelopeSchema.parse(add.mock.calls[1][0]).props.props
+    ).toMatchObject({
+      method: EmailSigninMethod.Code,
+    });
   });
+
+  it.each([EmailSigninMethod.Code, EmailSigninMethod.Link])(
+    "queues repeated immediate %s sends with the global rate limiter enabled",
+    async (method) => {
+      const { team, user, headers } = await setup();
+      await team.update({
+        preferences: {
+          ...team.preferences,
+          [TeamPreference.EmailSigninMethod]: method,
+        },
+      });
+      const originalRateLimiterEnabled = env.RATE_LIMITER_ENABLED;
+      env.RATE_LIMITER_ENABLED = true;
+      const add = vi.spyOn(taskQueue(), "add");
+      try {
+        for (let i = 0; i < 13; i++) {
+          const res = await server.post("/auth/email", {
+            body: { email: user.email },
+            headers,
+          });
+          expect(res.status).toBe(200);
+          expect(await res.json()).toMatchObject({ success: true, method });
+        }
+        expect(add).toHaveBeenCalledTimes(13);
+        const requests = add.mock.calls.map(
+          ([payload]) => queueEnvelopeSchema.parse(payload).props.props
+        );
+        expect(new Set(requests.map((request) => request.requestId)).size).toBe(
+          13
+        );
+        expect(requests.every((request) => request.method === method)).toBe(
+          true
+        );
+        expect(
+          await Redis.defaultClient.get(
+            EmailSigninRequest.getKeys(team.id, user.email).latest
+          )
+        ).toBe(requests[12].requestId);
+      } finally {
+        env.RATE_LIMITER_ENABLED = originalRateLimiterEnabled;
+      }
+    }
+  );
 
   it("invalidates an old code at admission even when queueing fails, and recovers on a later resend", async () => {
     const { user, headers } = await setup();
@@ -447,7 +491,6 @@ describe("credential-free sign-in admission", () => {
     await EmailSigninRequest.admit(request);
     await VerificationCode.publish(request, "123456");
     const keys = EmailSigninRequest.getKeys(user.teamId, user.email);
-    await Redis.defaultClient.del(keys.cooldown);
     const add = vi.spyOn(taskQueue(), "add").mockRejectedValueOnce(
       Object.assign(new Error("body 123456 token=private-token"), {
         code: "ETIMEDOUT",
@@ -491,8 +534,6 @@ describe("credential-free sign-in admission", () => {
       responseCode: undefined,
       command: "CONN",
     });
-    expect(await Redis.defaultClient.get(keys.hourly)).toBe("2");
-    await Redis.defaultClient.del(keys.cooldown);
 
     const recovery = await server.post("/auth/email", {
       body: { email: user.email, preferOTP: true },
@@ -531,9 +572,6 @@ describe("credential-free sign-in admission", () => {
     };
     await EmailSigninRequest.admit(request);
     await VerificationCode.publish(request, "123456");
-    await Redis.defaultClient.del(
-      EmailSigninRequest.getKeys(user.teamId, user.email).cooldown
-    );
     const generate = vi.spyOn(VerificationCode, "generate");
     await server.post("/auth/email", {
       body: { email: user.email, preferOTP: true },
@@ -610,9 +648,6 @@ describe("email callback", () => {
         [TeamPreference.EmailSigninMethod]: EmailSigninMethod.Link,
       },
     });
-    await Redis.defaultClient.del(
-      EmailSigninRequest.getKeys(team.id, user.email).cooldown
-    );
     const add = vi.spyOn(taskQueue(), "add");
     await server.post("/auth/email", { body: { email: user.email }, headers });
     const input = queueEnvelopeSchema.parse(add.mock.calls[0][0]).props.props;
@@ -834,7 +869,6 @@ describe("email callback", () => {
     }
     expect(await Redis.defaultClient.get(keys.attempts)).toBe("5");
     const add = vi.spyOn(taskQueue(), "add");
-    await Redis.defaultClient.del(keys.cooldown);
 
     const res = await server.post("/auth/email", {
       body: { email: user.email, preferOTP: true },
@@ -845,7 +879,6 @@ describe("email callback", () => {
     expect(add).toHaveBeenCalledOnce();
     expect(await Redis.defaultClient.get(keys.attempts)).toBeNull();
     expect(await Redis.defaultClient.get(keys.failures)).toBe("5");
-    expect(await Redis.defaultClient.get(keys.hourly)).toBe("2");
 
     const send = vi.spyOn(mailer, "sendMail").mockResolvedValue();
     vi.spyOn(VerificationCode, "generate").mockReturnValue("111222");
@@ -897,9 +930,6 @@ describe("email callback", () => {
     "preserves the %s magic-link notice without claiming the token",
     async (kind) => {
       const { user, team, headers } = await setupCode();
-      await Redis.defaultClient.del(
-        EmailSigninRequest.getKeys(team.id, user.email).cooldown
-      );
       const add = vi.spyOn(taskQueue(), "add");
       await server.post("/auth/email", {
         body: { email: user.email },

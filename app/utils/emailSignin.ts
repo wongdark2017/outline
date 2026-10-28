@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { Client, EmailSigninMethod } from "@shared/types";
-import env from "~/env";
 
 /** The normal, recipient-independent response from email sign-in. */
 export interface EmailSigninResponse {
@@ -22,7 +21,6 @@ export interface PendingEmailSignin {
 }
 
 const storageKey = "email-signin-pending";
-const resendInterval = 60_000;
 const pendingLifetime = 600_000;
 const pendingSchema = z
   .object({
@@ -133,24 +131,17 @@ export function receiveEmailSignin(
 }
 
 /**
- * Computes local timers, allowing resends when sending limits are disabled.
+ * Checks the local waiting window using the time captured on receipt.
  *
  * @param pending the pending request metadata.
  * @param now the current device time.
- * @returns the remaining cooldown in seconds and local expiration state.
+ * @returns whether the local waiting window has expired.
  */
-export function emailSigninTiming(
+export function isEmailSigninExpired(
   pending: PendingEmailSignin,
   now = Date.now()
-) {
-  const elapsed = Math.max(0, now - pending.receivedAtLocal);
-  return {
-    resendSeconds:
-      env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED === false
-        ? 0
-        : Math.max(0, Math.ceil((resendInterval - elapsed) / 1000)),
-    expired: elapsed >= pendingLifetime,
-  };
+): boolean {
+  return Math.max(0, now - pending.receivedAtLocal) >= pendingLifetime;
 }
 
 /**

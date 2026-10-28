@@ -16,7 +16,7 @@ import type {
 } from "~/utils/emailSignin";
 import {
   consumeEmailSigninFailure,
-  emailSigninTiming,
+  isEmailSigninExpired,
   receiveEmailSignin,
   savePendingEmailSignin,
 } from "~/utils/emailSignin";
@@ -46,7 +46,6 @@ export function EmailSignin({
 }: Props) {
   const { t } = useTranslation();
   const [code, setCode] = useState("");
-  const [now, setNow] = useState(Date.now);
   const [submitting, setSubmitting] = useState(false);
   const [resending, setResending] = useState(false);
   const [invalid, setInvalid] = useState(notice === "invalid-code");
@@ -56,7 +55,6 @@ export function EmailSignin({
   const resendInFlight = useRef(false);
   const handledNotice = useRef(false);
   const active = useRef(false);
-  const timing = emailSigninTiming(pending, now);
   const isCode = pending.method === EmailSigninMethod.Code;
 
   useEffect(() => {
@@ -84,8 +82,7 @@ export function EmailSignin({
   useEffect(() => {
     const update = () => {
       const currentTime = Date.now();
-      setNow(currentTime);
-      if (emailSigninTiming(pending, currentTime).expired) {
+      if (isEmailSigninExpired(pending, currentTime)) {
         onReset(pending.email, true);
       }
     };
@@ -105,7 +102,7 @@ export function EmailSignin({
       submitted.current ||
       resendInFlight.current ||
       !/^\d{6}$/.test(code) ||
-      emailSigninTiming(pending).expired
+      isEmailSigninExpired(pending)
     ) {
       event.preventDefault();
       return;
@@ -118,11 +115,7 @@ export function EmailSignin({
   };
 
   const handleResend = async () => {
-    if (
-      submitted.current ||
-      resendInFlight.current ||
-      emailSigninTiming(pending).resendSeconds > 0
-    ) {
+    if (submitted.current || resendInFlight.current) {
       return;
     }
     resendInFlight.current = true;
@@ -151,7 +144,6 @@ export function EmailSignin({
       onUpdate(
         receiveEmailSignin(pending.email, pending.client, response, pending)
       );
-      setNow(Date.now());
       setInvalid(false);
       focusCode();
     } catch (_error) {
@@ -230,21 +222,12 @@ export function EmailSignin({
       <ButtonLarge
         type="button"
         onClick={handleResend}
-        disabled={timing.resendSeconds > 0 || submitting || resending}
+        disabled={submitting || resending}
         neutral={pending.failures < 2}
         fullwidth
       >
-        {resending
-          ? t("Sending…")
-          : timing.resendSeconds > 0
-            ? t("Resend email in {{ seconds }}s", {
-                seconds: timing.resendSeconds,
-              })
-            : t("Resend email")}
+        {resending ? t("Sending…") : t("Resend email")}
       </ButtonLarge>
-      <Availability role="status">
-        {timing.resendSeconds === 0 ? t("You can now resend the email.") : ""}
-      </Availability>
       {resendError && (
         <Alert role="alert">
           {t("Unable to request another email. Please try again later.")}
@@ -303,12 +286,4 @@ const Note = styled(Text)`
 
 const Alert = styled(Note)`
   color: ${s("danger")};
-`;
-
-const Availability = styled.span`
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
 `;

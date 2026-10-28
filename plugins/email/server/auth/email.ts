@@ -31,7 +31,6 @@ const router = new Router();
 
 router.post(
   "email",
-  rateLimiter(RateLimiterStrategy.TenPerHour),
   validate(T.EmailSchema),
   async (ctx: APIContext<T.EmailReq>) => {
     const { email, client, preferOTP } = ctx.input.body;
@@ -103,7 +102,7 @@ router.post(
       } else {
         Metrics.increment("authentication.email.skipped", {
           method,
-          reason: "capped_or_cooldown",
+          reason: "invalid_or_expired",
         });
       }
     } catch (error) {

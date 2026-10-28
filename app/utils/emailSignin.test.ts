@@ -1,9 +1,8 @@
 import { Client, EmailSigninMethod } from "@shared/types";
-import env from "~/env";
 import {
   clearPendingEmailSignin,
   consumeEmailSigninFailure,
-  emailSigninTiming,
+  isEmailSigninExpired,
   readPendingEmailSignin,
   receiveEmailSignin,
   savePendingEmailSignin,
@@ -17,21 +16,18 @@ const response = {
 } as const;
 
 beforeEach(() => {
-  delete env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED;
   sessionStorage.clear();
   vi.useFakeTimers();
   vi.setSystemTime(serverTime);
 });
 
 afterEach(() => {
-  delete env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe("email sign-in local timers", () => {
-  it("allows immediate resends with sending limits disabled while preserving expiry", () => {
-    env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED = false;
+  it("preserves the local expiry boundary when device time moves", () => {
     const pending = receiveEmailSignin(
       "alice@example.com",
       Client.Web,
@@ -40,35 +36,12 @@ describe("email sign-in local timers", () => {
 
     for (const elapsed of [-5_000, 0, 59_000, 60_000, 599_000, 600_000]) {
       vi.setSystemTime(serverTime + elapsed);
-      expect(emailSigninTiming(pending)).toEqual({
-        resendSeconds: 0,
-        expired: elapsed >= 600_000,
-      });
+      expect(isEmailSigninExpired(pending)).toBe(elapsed >= 600_000);
     }
   });
 
-  it.each([true, undefined, "false"])(
-    "retains the cooldown unless the public setting is boolean false: %s",
-    (enabled) => {
-      env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED = enabled;
-      const pending = receiveEmailSignin(
-        "alice@example.com",
-        Client.Web,
-        response
-      );
-      expect(emailSigninTiming(pending)).toEqual({
-        resendSeconds: 60,
-        expired: false,
-      });
-      vi.setSystemTime(serverTime + 59_000);
-      expect(emailSigninTiming(pending).resendSeconds).toBe(1);
-      vi.setSystemTime(serverTime + 60_000);
-      expect(emailSigninTiming(pending).resendSeconds).toBe(0);
-    }
-  );
-
   it.each([-300_000, 0, 300_000])(
-    "keeps both boundaries with a %i ms device offset and restoration",
+    "keeps expiry with a %i ms device offset and restoration",
     (offset) => {
       vi.setSystemTime(serverTime + offset);
       const pending = receiveEmailSignin(
@@ -80,11 +53,10 @@ describe("email sign-in local timers", () => {
       expect(pending.requestedAt).toBe(serverTime);
       expect(pending.receivedAtLocal).toBe(serverTime + offset);
 
-      for (const [elapsed, resendSeconds, expired] of [
-        [59_000, 1, false],
-        [60_000, 0, false],
-        [599_000, 0, false],
-        [600_000, 0, true],
+      for (const [elapsed, expired] of [
+        [0, false],
+        [599_000, false],
+        [600_000, true],
       ] as const) {
         vi.setSystemTime(serverTime + offset + elapsed);
         const restored = readPendingEmailSignin();
@@ -92,7 +64,7 @@ describe("email sign-in local timers", () => {
         if (!restored) {
           throw new Error("Expected pending request");
         }
-        expect(emailSigninTiming(restored)).toEqual({ resendSeconds, expired });
+        expect(isEmailSigninExpired(restored)).toBe(expired);
       }
     }
   );
@@ -120,10 +92,13 @@ describe("email sign-in local timers", () => {
       awaitingResult: false,
       receivedAtLocal: serverTime + 61_000,
     });
-    expect(emailSigninTiming(resent)).toEqual({
-      resendSeconds: 60,
-      expired: false,
-    });
+    expect(isEmailSigninExpired(resent)).toBe(false);
+    expect(isEmailSigninExpired(resent, resent.receivedAtLocal + 599_999)).toBe(
+      false
+    );
+    expect(isEmailSigninExpired(resent, resent.receivedAtLocal + 600_000)).toBe(
+      true
+    );
     expect(readPendingEmailSignin()).toEqual(resent);
   });
 });

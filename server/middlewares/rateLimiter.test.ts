@@ -8,6 +8,7 @@ import { defaultRateLimiter, rateLimiter } from "./rateLimiter";
 
 interface MockContextOptions {
   path?: string;
+  method?: string;
   mountPath?: string;
   ip?: string;
   /** Records the response headers the middleware writes. */
@@ -18,6 +19,7 @@ interface MockContextOptions {
 
 const createContext = ({
   path = "/some/path",
+  method = "GET",
   mountPath,
   ip = "192.168.1.1",
   set,
@@ -25,6 +27,7 @@ const createContext = ({
 }: MockContextOptions = {}) =>
   ({
     path,
+    method,
     mountPath,
     ip,
     state: {},
@@ -51,6 +54,43 @@ describe("rateLimiter middleware", () => {
     env.RATE_LIMITER_ENABLED = originalRateLimiterEnabled;
     env.RATE_LIMITER_MULTIPLIER = originalApiMultiplier;
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    { path: "/auth/email" },
+    { path: "/AUTH/EMAIL/" },
+    { path: "/email", mountPath: "/auth" },
+    { path: "/Email/", mountPath: "/AUTH" },
+  ])(
+    "bypasses even exhausted HTTP quotas for email sends at $path",
+    async (options) => {
+      const consume = vi
+        .spyOn(RateLimiter.defaultRateLimiter, "consume")
+        .mockRejectedValue(new RateLimiterRes(0, 60000, 1001));
+      const next = vi.fn();
+      await defaultRateLimiter()(
+        createContext({ ...options, method: "POST" }),
+        next
+      );
+      expect(next).toHaveBeenCalledOnce();
+      expect(consume).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    { path: "/auth/email", method: "GET" },
+    { path: "/auth/email.callback", method: "POST" },
+    { path: "/auth/email.other", method: "POST" },
+    { path: "/api/auth.email", method: "POST" },
+  ])("retains normal HTTP limiting for $method $path", async (options) => {
+    vi.spyOn(RateLimiter.defaultRateLimiter, "consume").mockRejectedValue(
+      new RateLimiterRes(0, 60000, 1001)
+    );
+    const next = vi.fn();
+    await expect(
+      defaultRateLimiter()(createContext(options), next)
+    ).rejects.toThrow();
+    expect(next).not.toHaveBeenCalled();
   });
 
   it("should register and enforce custom rate limiter with matching paths (no mountPath)", async () => {

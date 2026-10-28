@@ -118,6 +118,11 @@ export function defaultRateLimiter() {
     const fullPath = RateLimiter.normalizePath(
       `${ctx.mountPath ?? ""}${ctx.path}`
     );
+
+    // Email sign-in sends are not subject to request or send quotas.
+    if (ctx.method === "POST" && fullPath === "/auth/email") {
+      return next();
+    }
     const identifiers = await getRateLimiterIdentifiers(ctx);
 
     // Kept for a route that registers its own limiter further down the chain,

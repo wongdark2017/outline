@@ -1,19 +1,18 @@
 // @vitest-isolate true
 import { randomUUID } from "node:crypto";
-import env from "@server/env";
 import Redis from "@server/storage/redis";
 import { EmailSigninRequest } from "./EmailSigninRequest";
 import type { EmailSigninRequestData } from "./EmailSigninRequest";
 
 const redis = Redis.defaultClient;
-const originalSigninLimits = env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED;
 
 describe("EmailSigninRequest", () => {
   let request: EmailSigninRequestData;
   let now: number;
+  let cooldownKey: string;
+  let hourlyKey: string;
 
   beforeEach(() => {
-    env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED = true;
     now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
 
@@ -31,66 +30,63 @@ describe("EmailSigninRequest", () => {
       requestId: randomUUID(),
       requestedAt: now,
     };
+    const scope = `${request.teamId}:${request.email.trim().toLowerCase()}`;
+    cooldownKey = `email_signin_cooldown:${scope}`;
+    hourlyKey = `email_signin_hourly:${scope}`;
   });
 
   afterEach(async () => {
-    env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED = originalSigninLimits;
     await redis.del(
       ...Object.values(
         EmailSigninRequest.getKeys(request.teamId, request.email)
-      )
+      ),
+      cooldownKey,
+      hourlyKey
     );
     vi.restoreAllMocks();
   });
 
-  it("normalizes team/email keys and admits one common cooldown", async () => {
+  it("normalizes team/email keys and immediately replaces the latest request", async () => {
     expect(await EmailSigninRequest.admit(request)).toBe(true);
-    expect(
-      await EmailSigninRequest.admit({
-        ...request,
-        email: " user@example.com ",
-        requestId: randomUUID(),
-      })
-    ).toBe(false);
+    const next = {
+      ...request,
+      email: " user@example.com ",
+      requestId: randomUUID(),
+    };
+    expect(await EmailSigninRequest.admit(next)).toBe(true);
     const keys = EmailSigninRequest.getKeys(request.teamId, request.email);
-    expect(await redis.get(keys.latest)).toBe(request.requestId);
-    expect(await redis.pttl(keys.latest)).toBeGreaterThan(599900);
-    now += 59999;
-    expect(
-      await EmailSigninRequest.admit({
-        ...request,
-        requestId: randomUUID(),
-        requestedAt: now,
-      })
-    ).toBe(false);
-    now += 1;
-    expect(
-      await EmailSigninRequest.admit({
-        ...request,
-        requestId: randomUUID(),
-        requestedAt: now,
-      })
-    ).toBe(true);
+    expect(await redis.get(keys.latest)).toBe(next.requestId);
+    expect(await redis.pttl(keys.latest)).toBe(600000);
+    expect(await EmailSigninRequest.isCurrent(request)).toBe(false);
+    expect(await EmailSigninRequest.isCurrent(next)).toBe(true);
   });
 
-  it("limits common reservations to five in a fixed hour", async () => {
-    for (let i = 0; i < 5; i++) {
-      expect(
-        await EmailSigninRequest.admit({
-          ...request,
-          requestId: randomUUID(),
-          requestedAt: now,
-        })
-      ).toBe(true);
-      now += 60000;
+  it("admits repeated immediate requests without writing send quota keys", async () => {
+    const keys = EmailSigninRequest.getKeys(request.teamId, request.email);
+    let latestRequest = request;
+    for (let i = 0; i < 16; i++) {
+      const next = { ...request, requestId: randomUUID() };
+      expect(await EmailSigninRequest.admit(next)).toBe(true);
+      expect(await redis.get(keys.latest)).toBe(next.requestId);
+      expect(await redis.get(cooldownKey)).toBeNull();
+      expect(await redis.get(hourlyKey)).toBeNull();
+      if (i > 0) {
+        expect(await EmailSigninRequest.isCurrent(latestRequest)).toBe(false);
+      }
+      latestRequest = next;
     }
-    expect(
-      await EmailSigninRequest.admit({ ...request, requestedAt: now })
-    ).toBe(false);
-    now = request.requestedAt + 3600000;
-    expect(
-      await EmailSigninRequest.admit({ ...request, requestedAt: now })
-    ).toBe(true);
+    expect(await EmailSigninRequest.isCurrent(latestRequest)).toBe(true);
+    expect(await redis.pttl(keys.latest)).toBe(600000);
+  });
+
+  it("ignores obsolete cooldown and hourly keys without changing them", async () => {
+    await redis.set(cooldownKey, "1", "PX", 45000);
+    await redis.set(hourlyKey, "5", "PX", 3500000);
+    expect(await EmailSigninRequest.admit(request)).toBe(true);
+    expect(await redis.get(cooldownKey)).toBe("1");
+    expect(await redis.pttl(cooldownKey)).toBe(45000);
+    expect(await redis.get(hourlyKey)).toBe("5");
+    expect(await redis.pttl(hourlyKey)).toBe(3500000);
   });
 
   it("invalidates the prior code, resets challenge attempts and preserves daily failures", async () => {
@@ -108,14 +104,18 @@ describe("EmailSigninRequest", () => {
     expect(await redis.pttl(keys.failures)).toBeLessThanOrEqual(800000);
   });
 
-  it("leaves existing verifier/pointer untouched when a resend is suppressed", async () => {
+  it("leaves existing verifier/pointer untouched when request metadata is expired", async () => {
     expect(await EmailSigninRequest.admit(request)).toBe(true);
     const keys = EmailSigninRequest.getKeys(request.teamId, request.email);
     await redis.set(keys.verifier, "old-hmac");
     await redis.set(keys.attempts, "5", "PX", 200000);
     await redis.set(keys.failures, "8", "PX", 400000);
     expect(
-      await EmailSigninRequest.admit({ ...request, requestId: randomUUID() })
+      await EmailSigninRequest.admit({
+        ...request,
+        requestId: randomUUID(),
+        requestedAt: now - 600000,
+      })
     ).toBe(false);
     expect(await redis.get(keys.latest)).toBe(request.requestId);
     expect(await redis.get(keys.verifier)).toBe("old-hmac");
@@ -178,89 +178,44 @@ describe("EmailSigninRequest", () => {
     expect(await EmailSigninRequest.isCurrent(request)).toBe(false);
   });
 
-  describe("with send limits temporarily disabled", () => {
-    beforeEach(() => {
-      env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED = false;
-    });
+  it("preserves supersession, remaining lifetime and daily failures", async () => {
+    const keys = EmailSigninRequest.getKeys(request.teamId, request.email);
+    expect(await EmailSigninRequest.admit(request)).toBe(true);
+    await redis.set(keys.verifier, "old-hmac", "PX", 600000);
+    await redis.set(keys.legacyVerifier, "123456", "PX", 600000);
+    await redis.set(keys.attempts, "5", "PX", 600000);
+    await redis.set(keys.failures, "30", "PX", 86400000);
+    now += 120000;
+    const next = { ...request, requestId: randomUUID() };
 
-    it("admits more than five immediate requests without writing quota keys", async () => {
-      const keys = EmailSigninRequest.getKeys(request.teamId, request.email);
-      let latestRequest = request;
+    expect(await EmailSigninRequest.admit(next)).toBe(true);
+    expect(await redis.pttl(keys.latest)).toBe(480000);
+    expect(await EmailSigninRequest.isCurrent(request)).toBe(false);
+    expect(await EmailSigninRequest.isCurrent(next)).toBe(true);
+    expect(await EmailSigninRequest.clear(request)).toBe(false);
+    expect(await redis.get(keys.verifier)).toBeNull();
+    expect(await redis.get(keys.legacyVerifier)).toBeNull();
+    expect(await redis.get(keys.attempts)).toBeNull();
+    expect(await redis.get(keys.failures)).toBe("30");
+    expect(await redis.pttl(keys.failures)).toBe(86280000);
 
-      for (let i = 0; i < 8; i++) {
-        const next = { ...request, requestId: randomUUID() };
-        expect(await EmailSigninRequest.admit(next)).toBe(true);
-        expect(await redis.get(keys.latest)).toBe(next.requestId);
-        expect(await redis.get(keys.cooldown)).toBeNull();
-        expect(await redis.get(keys.hourly)).toBeNull();
-
-        if (i > 0) {
-          expect(await EmailSigninRequest.isCurrent(latestRequest)).toBe(false);
-        }
-
-        latestRequest = next;
-      }
-
-      expect(await EmailSigninRequest.isCurrent(latestRequest)).toBe(true);
-      expect(await redis.pttl(keys.latest)).toBe(600000);
-    });
-
-    it("ignores existing cooldown and hourly limits without changing them", async () => {
-      const keys = EmailSigninRequest.getKeys(request.teamId, request.email);
-      await redis.set(keys.cooldown, "1", "PX", 45000);
-      await redis.set(keys.hourly, "5", "PX", 3500000);
-
-      expect(await EmailSigninRequest.admit(request)).toBe(true);
-      expect(await redis.get(keys.cooldown)).toBe("1");
-      expect(await redis.pttl(keys.cooldown)).toBe(45000);
-      expect(await redis.get(keys.hourly)).toBe("5");
-      expect(await redis.pttl(keys.hourly)).toBe(3500000);
-      expect(await redis.get(keys.latest)).toBe(request.requestId);
-    });
-
-    it("preserves supersession, remaining lifetime and daily failures", async () => {
-      const keys = EmailSigninRequest.getKeys(request.teamId, request.email);
-      expect(await EmailSigninRequest.admit(request)).toBe(true);
-      await redis.set(keys.verifier, "old-hmac", "PX", 600000);
-      await redis.set(keys.legacyVerifier, "123456", "PX", 600000);
-      await redis.set(keys.attempts, "5", "PX", 600000);
-      await redis.set(keys.failures, "30", "PX", 86400000);
-      now += 120000;
-      const next = { ...request, requestId: randomUUID() };
-
-      expect(await EmailSigninRequest.admit(next)).toBe(true);
-      expect(await redis.pttl(keys.latest)).toBe(480000);
-      expect(await EmailSigninRequest.isCurrent(request)).toBe(false);
-      expect(await EmailSigninRequest.isCurrent(next)).toBe(true);
-      expect(await EmailSigninRequest.clear(request)).toBe(false);
-      expect(await redis.get(keys.verifier)).toBeNull();
-      expect(await redis.get(keys.legacyVerifier)).toBeNull();
-      expect(await redis.get(keys.attempts)).toBeNull();
-      expect(await redis.get(keys.failures)).toBe("30");
-      expect(await redis.pttl(keys.failures)).toBe(86280000);
-
-      now = request.requestedAt + 600000;
-      expect(await EmailSigninRequest.isCurrent(next)).toBe(false);
-      expect(await EmailSigninRequest.admit(next)).toBe(false);
-      expect(
-        await EmailSigninRequest.admit({
-          ...next,
-          requestedAt: now + 30001,
-        })
-      ).toBe(false);
-      expect(await redis.get(keys.latest)).toBeNull();
-      expect(await redis.get(keys.failures)).toBe("30");
-    });
+    now = request.requestedAt + 600000;
+    expect(await EmailSigninRequest.isCurrent(next)).toBe(false);
+    expect(await EmailSigninRequest.admit(next)).toBe(false);
+    expect(
+      await EmailSigninRequest.admit({
+        ...next,
+        requestedAt: now + 30001,
+      })
+    ).toBe(false);
+    expect(await redis.get(keys.latest)).toBeNull();
+    expect(await redis.get(keys.failures)).toBe("30");
   });
 
-  it.each([true, false])(
-    "fails closed on Redis failure with send limits %s",
-    async (enabled) => {
-      env.EMAIL_SIGNIN_RATE_LIMITER_ENABLED = enabled;
-      vi.spyOn(redis, "eval").mockRejectedValueOnce(new Error("unavailable"));
-      await expect(EmailSigninRequest.admit(request)).rejects.toThrow(
-        "unavailable"
-      );
-    }
-  );
+  it("fails closed on Redis failure", async () => {
+    vi.spyOn(redis, "eval").mockRejectedValueOnce(new Error("unavailable"));
+    await expect(EmailSigninRequest.admit(request)).rejects.toThrow(
+      "unavailable"
+    );
+  });
 });

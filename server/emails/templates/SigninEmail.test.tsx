@@ -120,7 +120,7 @@ describe("SigninEmail", () => {
     );
   });
 
-  it("generates a fresh code on a retry without charging another send", async () => {
+  it("generates a fresh code on a retry without admitting another request", async () => {
     const { props } = await buildRequest();
     const generate = vi
       .spyOn(VerificationCode, "generate")
@@ -130,7 +130,7 @@ describe("SigninEmail", () => {
       .spyOn(mailer, "sendMail")
       .mockRejectedValueOnce(new Error("SMTP failed with 123456"))
       .mockResolvedValueOnce();
-    const key = EmailSigninRequest.getKeys(props.teamId, props.to).hourly;
+    const key = EmailSigninRequest.getKeys(props.teamId, props.to).latest;
     const increment = vi.spyOn(Metrics, "increment");
 
     await expect(new SigninEmail(props).send()).rejects.toThrow(
@@ -140,7 +140,7 @@ describe("SigninEmail", () => {
 
     expect(send).toHaveBeenCalledTimes(2);
     expect(generate).toHaveBeenCalledTimes(2);
-    expect(await Redis.defaultClient.get(key)).toBe("1");
+    expect(await Redis.defaultClient.get(key)).toBe(props.requestId);
     expect(
       increment.mock.calls.filter(
         ([name]) => name === "authentication.email.issued"
@@ -383,7 +383,7 @@ describe("SigninEmail", () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(await Redis.defaultClient.get(keys.attempts)).toBe("5");
     expect(await Redis.defaultClient.get(keys.failures)).toBe("5");
-    expect(await Redis.defaultClient.get(keys.hourly)).toBe("1");
+    expect(await Redis.defaultClient.get(keys.latest)).toBe(props.requestId);
     expect(info).toHaveBeenCalledWith("email", "Sign-in email skipped", {
       templateName: "SigninEmail",
       reason: "attempts_exhausted",
