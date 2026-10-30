@@ -1,0 +1,413 @@
+{
+  "goal": "Review DEX_AUTH_PLAN.md and DEX_DEV_GUIDE.md against the current Outline implementation and identify feasibility, blockers, and validation steps.",
+  "in_scope": [
+    "Document feasibility review",
+    "Current OIDC implementation and development environment compatibility",
+    "Risk and acceptance recommendations"
+  ],
+  "out_of_scope": [
+    "Product code changes",
+    "Deployment",
+    "Credential changes"
+  ],
+  "acceptance_criteria": [
+    "Read both user-specified plans",
+    "Trace proposed integration to current code",
+    "Distinguish confirmed findings from unvalidated assumptions",
+    "Identify blocking changes and a minimum validation path"
+  ],
+  "blockers": [],
+  "confirmed_facts": [
+    {
+      "fact": "Outline has an existing OIDC plugin with client credentials, issuer discovery, manual endpoints, and configurable scopes.",
+      "evidence": [
+        "plugins/oidc/server/env.ts:14",
+        "plugins/oidc/server/env.ts:32",
+        "plugins/oidc/server/env.ts:85"
+      ]
+    },
+    {
+      "fact": "The development Makefile supports shared Postgres, Redis, and file storage; up-remote disables automatic migrations.",
+      "evidence": [
+        "Makefile:30",
+        "Makefile:72",
+        "Makefile:76"
+      ]
+    },
+    {
+      "fact": "The checked-in Compose configuration contains Redis and Postgres services and no Dex service.",
+      "evidence": [
+        "docker-compose.yml:1"
+      ]
+    },
+    {
+      "fact": "Dex documents an OIDC authorization-code integration with static client registration.",
+      "evidence": [
+        "https://dexidp.io/docs/guides/using-dex/"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "DEX-01",
+      "severity": "P1",
+      "topic": "Credential authorization",
+      "finding": "Admin routes generating password setup/reset capabilities omit AuthenticationType.APP, permitting suitably scoped administrator API credentials to generate reset links.",
+      "evidence": [
+        "DEX_DEV_GUIDE.md:1024",
+        "DEX_DEV_GUIDE.md:1062",
+        "DEX_DEV_GUIDE.md:1134",
+        "server/middlewares/authentication.ts:297",
+        "plugins/passkeys/server/api/passkeys.ts:40"
+      ],
+      "recommendation": "Require APP authentication and admin authorization on every link-producing endpoint; explicitly reject API keys and OAuth access tokens in tests."
+    },
+    {
+      "id": "DEX-02",
+      "severity": "P1",
+      "topic": "Superseded token revival",
+      "finding": "claimLink deletes the latest-link key and release restores it with SET NX. If A is claimed, B is issued and claimed, then A fails and releases, A becomes valid again despite having been superseded.",
+      "evidence": [
+        "DEX_DEV_GUIDE.md:793",
+        "DEX_DEV_GUIDE.md:802"
+      ],
+      "recommendation": "Retain link generation and terminal/revoked state; restore only the same current generation and serialize password operations per account.",
+      "validation": "Reproduced with the exact attached linkToken code, transpiled with SWC, real JWT, and ioredis-mock executing its Lua. No external service or database was used."
+    },
+    {
+      "id": "DEX-03",
+      "severity": "P1",
+      "topic": "Non-atomic password replacement",
+      "finding": "saveLogin unconditionally deletes existing credentials before recreating, does not verify ownership, and ignores an exists result from the second create. Failures can remove a working login; concurrent create can produce a success response without storing the submitted password. A deadline error also does not establish that the remote operation failed.",
+      "evidence": [
+        "DEX_DEV_GUIDE.md:1173",
+        "DEX_DEV_GUIDE.md:597",
+        "DEX_DEV_GUIDE.md:1104"
+      ],
+      "recommendation": "Use UpdatePassword for a mapped account, fail safely on identity conflicts, separate bootstrap identity reconciliation, and record/reconcile ambiguous remote outcomes.",
+      "validation": "Executed the exact saveLogin function with simulated concurrent responses: create exists, delete success, create exists still resolves success."
+    },
+    {
+      "id": "DEX-04",
+      "severity": "P1",
+      "topic": "Email changes destroy user identity",
+      "finding": "The design promises email synchronization, but the guide replaces it with deleting and re-adding the Outline user. Deletion anonymizes the original user and clears memberships and other associations; it cannot preserve the existing identity or sole-admin access.",
+      "evidence": [
+        "DEX_AUTH_PLAN.md:209",
+        "DEX_DEV_GUIDE.md:1757",
+        "DEX_DEV_GUIDE.md:1304",
+        "server/models/User.ts:795",
+        "server/models/User.ts:813",
+        "server/queues/processors/UserDeletedProcessor.ts:19"
+      ],
+      "recommendation": "Keep User.id and implement an explicit administrator email-change command with Dex synchronization, or declare email changes unsupported in the first release.",
+      "resolution": "User chose to defer email changes in the first release. Add UI and API enforcement for Dex-managed accounts; remove delete/re-add guidance from the implementation contract.",
+      "status": "design_decision_resolved_implementation_pending"
+    },
+    {
+      "id": "DEX-05",
+      "severity": "P1",
+      "topic": "Bootstrap inconsistency",
+      "finding": "The design removes staticPasswords after login, but Dex static accounts are a read-only overlay and are not automatically persisted. The guide correctly switches to gRPC bootstrap, but uses a random identity and requires later recreation. Disabling require-invites on an existing workspace does not itself grant the new user an admin role.",
+      "evidence": [
+        "DEX_AUTH_PLAN.md:179",
+        "DEX_DEV_GUIDE.md:189",
+        "DEX_DEV_GUIDE.md:1245",
+        "DEX_DEV_GUIDE.md:1275",
+        "server/commands/accountProvisioner.ts:188",
+        "server/commands/userProvisioner.ts:225"
+      ],
+      "recommendation": "Standardize on dynamic bootstrap, explicitly select the existing administrator when migrating, and preserve or reconcile the Dex-to-Outline identity mapping.",
+      "sources": [
+        "https://raw.githubusercontent.com/dexidp/dex/v2.46.1/storage/static.go"
+      ]
+    },
+    {
+      "id": "DEX-06",
+      "severity": "P1",
+      "topic": "Client secret configuration",
+      "finding": "The production staticClients.secret uses ${OUTLINE_CLIENT_SECRET}, which is not the supported Dex static-client environment lookup mechanism.",
+      "evidence": [
+        "DEX_AUTH_PLAN.md:304"
+      ],
+      "recommendation": "Replace secret with secretEnv: OUTLINE_CLIENT_SECRET; do not configure both.",
+      "sources": [
+        "https://raw.githubusercontent.com/dexidp/dex/v2.46.1/cmd/dex/serve.go",
+        "https://raw.githubusercontent.com/dexidp/dex/v2.46.1/cmd/docker-entrypoint/main.go"
+      ]
+    },
+    {
+      "id": "DEX-07",
+      "severity": "P1-development/P2-production",
+      "topic": "Email and credential logging promises",
+      "finding": "suppressEmail does not suppress development logs containing an email sign-in token. First OIDC acceptance of an invitation still schedules InviteAcceptedEmail; retained SMTP during migration can send mail.",
+      "evidence": [
+        "DEX_DEV_GUIDE.md:40",
+        "DEX_DEV_GUIDE.md:1034",
+        "DEX_DEV_GUIDE.md:2471",
+        "server/commands/userInviter.ts:117",
+        "server/commands/userProvisioner.ts:241",
+        "server/emails/templates/BaseEmail.tsx:59"
+      ],
+      "recommendation": "Define no-email semantics for account lifecycle and suppress unwanted notification/token logging explicitly; assert logging and email queue behavior."
+    },
+    {
+      "id": "DEX-08",
+      "severity": "P2",
+      "topic": "Migration progress mutates credentials",
+      "finding": "The guide omits the planned read-only dex.status and proposes regenerating pending links to inspect progress, invalidating links already distributed to members. This side effect is documented but is a poor migration workflow.",
+      "evidence": [
+        "DEX_AUTH_PLAN.md:190",
+        "DEX_DEV_GUIDE.md:1154",
+        "DEX_DEV_GUIDE.md:2067"
+      ],
+      "recommendation": "Add a read-only status API/UI; make link reissue a separate explicit action."
+    },
+    {
+      "id": "DEX-09",
+      "severity": "P2",
+      "topic": "Environment contract drift",
+      "finding": "The design uses TTL strings in DEX_SETUP_LINK_TTL and DEX_RESET_LINK_TTL, while the guide reads *_TTL_HOURS. The guide also registers local.outline.dev callbacks without setting URL, while the checked-in development URL is https://localhost:3000.",
+      "evidence": [
+        "DEX_AUTH_PLAN.md:335",
+        "DEX_DEV_GUIDE.md:352",
+        "DEX_DEV_GUIDE.md:184",
+        "DEX_DEV_GUIDE.md:243",
+        ".env.development:1"
+      ],
+      "recommendation": "Unify TTL names and units; explicitly set the Outline URL and ensure callback and certificate hostnames match."
+    },
+    {
+      "id": "DEX-10",
+      "severity": "P2",
+      "topic": "PostgreSQL initialization",
+      "finding": "Database-level GRANT ALL does not grant schema CREATE on a database owned by a different role; the production SQL can fail under PostgreSQL 15+ defaults.",
+      "evidence": [
+        "DEX_AUTH_PLAN.md:362"
+      ],
+      "recommendation": "Create the role first and CREATE DATABASE dex OWNER dex, or explicitly grant appropriate target-schema permissions.",
+      "sources": [
+        "https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PRIV"
+      ]
+    },
+    {
+      "id": "DEX-11",
+      "severity": "P2",
+      "topic": "Frontend authorization consistency",
+      "finding": "Dex UI reuses invite/update permissions that can be held by non-admins, while its API only allows admins.",
+      "evidence": [
+        "DEX_DEV_GUIDE.md:1655",
+        "DEX_DEV_GUIDE.md:1718",
+        "server/policies/user.ts:24",
+        "server/policies/user.ts:42"
+      ],
+      "recommendation": "Use the same administrator-only credential-management permission in UI and API."
+    },
+    {
+      "id": "DEX-12",
+      "severity": "P2",
+      "topic": "Test reliability",
+      "finding": "API and processor test templates use vi.mock without the required isolate marker. Test setup imports plugins before test-file mocks, so mocks need reliable ordering or spies on the shared singleton.",
+      "evidence": [
+        "DEX_DEV_GUIDE.md:2217",
+        "DEX_DEV_GUIDE.md:2398",
+        "vitest.config.ts:64",
+        "server/test/setup.ts:57"
+      ],
+      "recommendation": "Add required test isolation, use reliable spies or pre-import mocking, and test concurrency, remote partial success, ownership conflicts, API-key denial, no-email behavior, and identity-preserving migration.",
+      "sources": [
+        "https://vitest.dev/api/vi.html#vi-mock"
+      ]
+    }
+  ],
+  "preliminary_conclusion": "Shared Dex authentication is feasible with Outline hosting the unified account-management interface. The design must separate global identities from Outline membership, preserve stable identity mapping, implement recoverable credential operations, and define who may exercise global administration. No implementation has started.",
+  "validation": "Reviewed both attachments, current Outline source and pinned official Dex source via delegated research. Ran two isolated reproductions using attached functions and mocked dependencies. No product code changes, dependency installs, database mutations, Dex container startup, full application build, or end-to-end login test.",
+  "source_documents": [
+    "/root/.codex/attachments/778ee176-fe2b-49ee-88ec-b44a697411c0/DEX_AUTH_PLAN.md",
+    "/root/.codex/attachments/778ee176-fe2b-49ee-88ec-b44a697411c0/DEX_DEV_GUIDE.md"
+  ],
+  "assessment_status": "completed_with_required_revisions",
+  "design_decisions_before_implementation": [],
+  "additional_validation": [
+    "Clear or redact fragment tokens before monitoring initialization; browser verification is needed because Sentry initializes before the lazy setup page clears its fragment. This is a risk to test, not a demonstrated leak.",
+    "Test bootstrap against both fresh installations and existing administrators without temporarily opening registration.",
+    "Run real Dex v2.46.1 interoperability and a production build after implementation; mocked tests do not establish deployment compatibility."
+  ],
+  "recommended_sequence": [
+    "Unify the documents and configuration; settle identity, email-change, and reset-session contracts.",
+    "Validate OIDC, mTLS, dynamic bootstrap, and unchanged existing administrator identity against pinned Dex.",
+    "Implement account mapping, link state transitions, and recovery from ambiguous writes before wiring UI.",
+    "Add read-only status, admin UI and setup page; validate fault, concurrency, and authorization cases.",
+    "Pilot migration while retaining a tested recovery login path, then cut over."
+  ],
+  "effort_estimate": {
+    "basis": "Engineering judgment for one developer familiar with this codebase, excluding major identity-provider extensions.",
+    "assessment": "The original 3–5 days for a tested production plugin is optimistic; approximately 8–15 working days including integration, failure-path tests and rollout preparation is more realistic. A happy-path prototype is smaller.",
+    "status": "superseded_by_shared_identity_scope_pending_reestimate"
+  },
+  "accepted_decisions": [
+    {
+      "id": "defer_email_changes_v1",
+      "decision": "The first release does not support changing the email of a Dex-managed Outline account.",
+      "user_confirmation": "暂时不支持吧",
+      "implementation_contract": [
+        "Hide or disable email-change controls for Dex-managed accounts.",
+        "Reject email-change API requests for Dex-managed accounts even when SMTP is configured or development email support is enabled.",
+        "Do not use deletion and recreation as an email-change workflow; preserve existing identity and permissions.",
+        "Ordinary member deletion remains a separate lifecycle operation."
+      ]
+    },
+    {
+      "id": "reset_invalidates_outline_sessions",
+      "decision": "A successful password reset invalidates all existing Outline login sessions for the affected user.",
+      "user_confirmation": "失效",
+      "implementation_contract": [
+        "Previously issued Outline session tokens must fail after reset completion, across all devices including the initiating session if it belongs to the affected user.",
+        "Existing authenticated realtime connections must lose access through the existing logout/disconnection mechanism.",
+        "Do not report a fully successful reset until both password replacement and required Outline session invalidation have completed.",
+        "An ambiguous Dex write or failed session invalidation needs a recoverable operation state and retry path; it must not revive a superseded reset link.",
+        "Keep API-key, OAuth-token, and passkey lifecycle separate from the confirmed browser-session requirement unless existing invariants require a broader action and that scope is explicitly resolved."
+      ],
+      "verified_implementation_basis": {
+        "mechanism": "After confirming the Dex write, rotate the target User jwtSecret and create users.signout plus password-reset audit events in one local transaction; wait for commit before reporting completion.",
+        "realtime_semantics": "users.signout drives asynchronous Socket.IO disconnection and collaboration authorization invalidation via existing processors. Do not promise that every established connection has synchronously closed before the response.",
+        "side_effects": "All tokens signed by the old per-user secret expire, including prior Outline sessions, collaboration/transfer tokens and existing one-time user-signed links. API keys, OAuth authorizations, passkey registrations and external SSO records are preserved.",
+        "recovery": "A successful Dex write followed by failed local revocation must remain recoverable as pending session invalidation. Retrying must not restore the old link or blindly repeat the password write.",
+        "evidence": [
+          "server/models/User.ts:619",
+          "server/routes/api/auth/auth.ts:186",
+          "server/utils/jwt.ts:64",
+          "server/queues/processors/WebsocketsProcessor.ts:1012",
+          "server/queues/processors/CollaborationAuthorizationProcessor.ts:136",
+          "server/collaboration/AuthenticationExtension.ts:226",
+          "server/models/Event.ts:80"
+        ]
+      }
+    },
+    {
+      "id": "shared_identity_provider",
+      "decision": "Use a unified Dex identity provider shared by multiple applications instead of a Dex instance dedicated to one Outline workspace.",
+      "user_confirmation": "不用 做成统一的",
+      "implementation_contract": [
+        "Treat the global identity lifecycle and Outline workspace membership lifecycle as separate contracts.",
+        "An Outline membership removal or suspension must not implicitly delete or globally suspend the shared identity.",
+        "Give the global identity a stable identifier independent of an Outline User.id; explicitly bind application-local accounts to the identity.",
+        "Use separate OIDC client registrations and credentials for each relying application.",
+        "Account creation, password reset and global suspension need an explicitly selected global-administration owner; an Outline administrator role alone is not sufficient authority over every application.",
+        "The previous requirement to invalidate existing Outline sessions after reset remains in force. Other applications have their own sessions; cross-application session invalidation scope and integration remain unresolved."
+      ]
+    },
+    {
+      "id": "identity_administration_inside_outline",
+      "decision": "The unified account-management entry point lives inside Outline rather than an independent management application.",
+      "user_confirmation": "放在outline 内",
+      "implementation_contract": [
+        "Provide unified identity creation, password-reset administration and global account lifecycle controls through Outline.",
+        "Dex remains the shared authentication provider and credential store for independently registered applications.",
+        "Keep Outline workspace membership actions distinct from global identity actions; removing or suspending a workspace member must not implicitly delete or globally suspend the shared identity.",
+        "The scope of who may administer global identities is not determined by the UI location and remains a product decision.",
+        "A separate standalone management application is outside the first-release scope."
+      ]
+    },
+    {
+      "id": "designated_global_account_administrators",
+      "decision": "Only designated unified account administrators may perform global identity administration inside Outline; workspace administrators do not receive this capability automatically.",
+      "user_confirmation": "账号管理员",
+      "implementation_contract": [
+        "Represent global identity administration as an explicit capability separate from Outline workspace roles.",
+        "Protect global account creation, password-reset link issuance, and global account lifecycle operations with the same explicit capability on the server and in the UI.",
+        "Continue requiring APP authentication for credential-management routes; API keys and OAuth access tokens must not acquire this authority.",
+        "Keep workspace administration, membership authorization, and global identity administration distinct; do not grant access to workspace content merely because a user manages global identities.",
+        "Initial designation and subsequent delegation/revocation of the capability need an explicit bootstrap and administration contract."
+      ],
+      "verified_implementation_basis": {
+        "approach": "Introduce a dedicated server-authorized capability such as manageIdentityAccounts, separate from the ordered workspace UserRole. Use APP authentication plus that capability for global credential operations.",
+        "boundary": "Global identity administration does not grant workspace invitations, role assignment, or access to workspace content. Continue checking workspace policies separately.",
+        "evidence": [
+          "server/models/User.ts:288",
+          "server/policies/utils.ts:80",
+          "server/middlewares/authentication.ts:293",
+          "server/policies/user.ts:24",
+          "server/policies/user.ts:42",
+          "server/policies/cancan.ts:56"
+        ],
+        "unresolved": "Specify initial global-administrator designation and whether subsequent grant/revoke operations are required in the Outline UI in the first release."
+      }
+    },
+    {
+      "id": "outline_only_first_integration",
+      "decision": "Outline is the only application integrated in the first release; retain the unified identity design so other applications can be added later.",
+      "user_confirmation": "只接入outline",
+      "implementation_contract": [
+        "Deliver and validate only the Outline OIDC client in the first release.",
+        "Keep the stable global identity ID and explicit Outline user mapping; do not revert to making global identity lifecycle depend on Outline workspace membership.",
+        "Keep unified account administration inside Outline and restrict it to designated account administrators.",
+        "On successful password reset invalidate all existing Outline login sessions and trigger the existing realtime signout path.",
+        "Other application integrations and their session-revocation mechanisms are outside the first-release scope; do not claim cross-application logout has been implemented or verified."
+      ]
+    },
+    {
+      "id": "account_admin_grants_in_ui",
+      "decision": "The first release supports granting and revoking account-administrator capability in Outline. Designate the initial administrator during bootstrap and protect the last usable administrator.",
+      "user_confirmation": "支持界面管理",
+      "implementation_contract": [
+        "Only a currently authorized account administrator can grant or revoke the capability.",
+        "Grant/revoke takes effect on subsequent protected requests and is audited.",
+        "Ordinary workspace administrators cannot grant themselves the capability.",
+        "Concurrent revocation, identity suspension, and local user deletion/suspension cannot remove the last usable account-administrator access path."
+      ]
+    }
+  ],
+  "scope_change_notes": [
+    "The user rejected the proposed dedicated-Dex assumption. The original DexAccountProcessor deletion behavior and unconditional saveLogin credential replacement must not be carried into a shared-identity implementation.",
+    "The previous effort estimate applies to the earlier Outline-owned scope and must be revisited once shared administration and participating applications are defined."
+  ],
+  "source_requirements": [
+    {
+      "id": "email_free_account_lifecycle",
+      "requirement": "Unified account setup and password reset do not send email and do not require SMTP; links are handed out privately by account administrators. The account lifecycle must not send invitation/acceptance messages just because SMTP is present.",
+      "basis": "Explicit no-email behavior in both supplied documents, not a newly inferred user preference.",
+      "evidence": [
+        "DEX_AUTH_PLAN.md:3",
+        "DEX_AUTH_PLAN.md:17",
+        "DEX_DEV_GUIDE.md:32",
+        "DEX_DEV_GUIDE.md:40"
+      ]
+    }
+  ],
+  "first_release_scope": {
+    "integrated_applications": [
+      "Outline"
+    ],
+    "identity_architecture": "Stable unified identities independent of application-local users; explicit Outline mapping.",
+    "management_entry_point": "Inside Outline, protected by a dedicated account-administrator capability.",
+    "email_changes": "Unsupported; enforce at UI and API boundaries for managed accounts.",
+    "password_reset": "Invalidate all pre-existing Outline sessions and sign out realtime connections through the existing event pipeline.",
+    "mail": "No account setup/reset/invitation-acceptance mail; privately delivered one-time links.",
+    "deferred": [
+      "Other OIDC applications",
+      "Cross-application session invalidation",
+      "Email changes",
+      "Experimental Dex sessions/MFA"
+    ],
+    "unresolved": [],
+    "administrator_grants": "Initial bootstrap designation; subsequent grant/revoke inside Outline with last-usable-admin protection."
+  },
+  "planning_status": "ready_for_user_review_not_approved_for_implementation",
+  "final_planning_review": {
+    "status": "ready_for_user_review",
+    "artifacts": [
+      "requirements.json",
+      "design.json",
+      "implementation.json"
+    ],
+    "independent_review": "No blocking contradictions or requirement-mapping gaps. Clarified provisioned-login requirements for last-admin protection and unresolved in-flight RPC recovery barriers.",
+    "checks": [
+      "All 10 requirements have observable acceptance criteria and implementation-phase coverage.",
+      "Four implementation phases have ordered dependencies.",
+      "implement.jsonl and check.jsonl validated, six real entries each.",
+      "No new Markdown files or product-code changes were made."
+    ],
+    "implementation_authorized": false
+  }
+}

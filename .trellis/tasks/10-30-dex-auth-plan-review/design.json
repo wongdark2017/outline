@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "status": "proposed_for_review",
+  "architecture": {
+    "identity_provider": "Pinned Dex v2.46.1 with local password database and private mTLS gRPC administration.",
+    "control_plane": "Outline hosts unified account management; plugins/dex owns API commands, provisioning and recovery. Narrow core changes integrate persistent models, permissions, login guards, member controls and public setup routing.",
+    "login": "Reuse plugins/oidc; the managed Dex provider path additionally resolves the configured issuer/subject binding and checks unified identity state before granting Outline access.",
+    "application_boundary": "Only Outline is integrated in v1. Dex may still authenticate a suspended identity; Outline enforces account status. A future application must implement the status/revocation contract before being treated as supported."
+  },
+  "proposed_persistence": [
+    {
+      "model": "IdentityAccount",
+      "location": "server/models/IdentityAccount.ts",
+      "fields": [
+        "independent UUID used as Dex user_id",
+        "immutable normalized login email",
+        "configured issuer and bound OIDC subject",
+        "active/suspended/deleted account status",
+        "credential/provisioning status",
+        "current link generation and active credential operation reference"
+      ],
+      "constraints": [
+        "unique normalized login email per configured identity realm",
+        "unique issuer+subject once bound",
+        "identity deletion is explicit and independent of User deletion"
+      ]
+    },
+    {
+      "model": "IdentityAdminGrant",
+      "location": "server/models/IdentityAdminGrant.ts",
+      "fields": [
+        "identityAccountId",
+        "grantedByIdentityId/revokedByIdentityId attribution",
+        "grantedAt/revokedAt"
+      ],
+      "constraints": [
+        "one current grant per identity",
+        "last-usable-admin invariant enforced transactionally"
+      ]
+    },
+    {
+      "model": "User identity binding",
+      "location": "server/models/User.ts",
+      "fields": [
+        "nullable identityAccountId FK"
+      ],
+      "constraints": [
+        "one identity may map to local users in multiple workspaces",
+        "at most one live User per identity per team",
+        "workspace deletion does not cascade-delete the global identity"
+      ]
+    },
+    {
+      "model": "IdentityCredentialOperation",
+      "location": "server/models/IdentityCredentialOperation.ts",
+      "fields": [
+        "operation UUID and identityAccountId",
+        "setup/reset purpose and immutable generation",
+        "token digest and expiry",
+        "state and bounded retry metadata",
+        "short-lived encrypted bcrypt hash only when recovery requires it",
+        "completion/revocation timestamps"
+      ],
+      "constraints": [
+        "no plaintext password or recoverable raw setup token is persisted",
+        "only one credential operation may be executing for an identity",
+        "finished/revoked generations never become issued again",
+        "transient encrypted hash is purged on terminal success or expiry/recovery policy"
+      ]
+    }
+  ],
+  "authorization": {
+    "capability": "manageIdentityAccounts, checked from the current active grant and identity mapping; not an additional UserRole rank.",
+    "authentication": "Global credential/grant API routes require AuthenticationType.APP plus capability checks. UI uses the same server-presented capability.",
+    "workspace_actions": "Creating or linking an Outline membership and selecting a workspace role also requires the existing inviteUser/update policy for that workspace.",
+    "grant_changes": "Only a current usable account administrator can grant/revoke. Capture actor and target identity in credential-free audit events.",
+    "last_admin_guard": "Reuse LockHelper.acquire with one fixed transaction-scoped lock name before acquiring User/Team/Identity/Grant row locks. Recheck actor capability, then require at least one active granted identity with a usable identity and nondeleted/nonsuspended User in a usable Team. All grant changes, bootstrap and relevant identity/user/team lifecycle paths acquire the same lock in the same order. Do not hold this database lock across Dex network calls. A usable identity must have completed credential provisioning and a tested/valid login path; an unconfigured account with a grant does not count as the remaining administrator.",
+    "policy_loading": "Load the current identity mapping and grant asynchronously in middleware/commands; existing synchronous CanCan policies read that loaded state and deny access when it is absent. Recheck actor authority under the write lock.",
+    "evidence": [
+      "server/storage/LockHelper.ts:25",
+      "server/policies/cancan.ts:105",
+      "server/routes/api/users/users.ts:425",
+      "server/routes/api/users/users.ts:608",
+      "server/routes/api/teams/teams.ts:87",
+      "server/routes/api/auth/auth.ts:122"
+    ]
+  },
+  "identity_binding": [
+    "Preserve existing Outline User.id and authorization data; never migrate by deleting a member.",
+    "Bootstrap or explicit linking prepares the stable identity mapping. Existing-email matches require the trusted verified-email/invitation conditions and proof that the Dex record belongs to the expected global identity.",
+    "Persist the trusted issuer+subject binding; subsequent login must not silently remap an identity by email.",
+    "Use CreatePassword for a genuinely unprovisioned identity and UpdatePassword for a mapped existing identity; report ownership conflicts without deleting the other record."
+  ],
+  "credential_flow": {
+    "link": "Use a cryptographically random opaque bearer token in the URL fragment and store only its digest. This separates global identity operations from one Outline User jwtSecret and permits status recovery after session rotation.",
+    "issuance": "Under an identity lock, revoke an older unclaimed generation and issue one new generation. While an earlier credential operation is processing/unknown, expose that state instead of starting a competing write.",
+    "redemption": "Validate proof, purpose, expiry, identity state and password before atomically claiming the same generation. Persist the operation before calling Dex; a rejected password does not consume an issued link.",
+    "states": [
+      "issued",
+      "claimed",
+      "remote_outcome_unknown",
+      "remote_write_confirmed",
+      "local_revocation_pending",
+      "completed",
+      "revoked",
+      "expired",
+      "failed_before_dispatch"
+    ],
+    "remote_call": "Use a deadline and private mTLS. Record an encrypted deterministic bcrypt hash for recoverable retries of the same operation. Do not turn an ambiguous timeout into a fresh link or new password operation.",
+    "completion": "After a confirmed write, rotate every linked target User.jwtSecret and create users.signout plus reset-audit events in a local transaction. Return complete only after commit; realtime disconnection follows asynchronously.",
+    "recovery": "Retry only unfinished stages. Confirmed remote success followed by local failure resumes local revocation. Unknown writes remain serialized and blocked from newer writes while reconciled; do not claim a cross-service atomic transaction or exactly-once Dex execution. Unknown outcomes cannot be unblocked solely because time elapsed or one retry returned success: earlier in-flight attempts must be accounted for so they cannot overwrite a later password. If remote quiescence/outcome cannot be established, retain the block and surface an explicit operator recovery state; do not automatically issue a competing credential operation.",
+    "worker_delivery": "Schedule recovery after commit with non-fatal queue scheduling; a bounded pending-operation scan recovers records if scheduling fails.",
+    "logging": "Allowlist safe operation IDs and error codes; redact password/hash/token and setup fragments before analytics/error reporting initialization."
+  },
+  "identity_lifecycle": {
+    "suspend": "Persist inactive identity state and revoke all linked Outline sessions; check state during managed OIDC login and authenticated access. Preserve the Dex password and identity.",
+    "reactivate": "Restore identity state while preserving separate workspace-member suspension flags.",
+    "member_delete": "Remove only local membership, revoke local access and maintain the global identity.",
+    "explicit_global_delete": "Only the dedicated global account action may mark the identity inaccessible and schedule an ownership-checked Dex cleanup; protect the final usable administrator and retain audit/identity tombstones.",
+    "email_changes": "Reject changes to both global login email and mapped managed-account email in v1; do not depend on SMTP being disabled."
+  },
+  "api_and_ui_contracts": [
+    "Account-admin-only identity list/detail and read-only provisioning/operation status, with pagination and no raw tokens.",
+    "Explicit identity creation/binding and workspace invitation actions, checking each applicable permission.",
+    "Explicit setup/reset link issuance and batch issuance, with once-displayed links and safe CSV export.",
+    "Public token-authorized setup/reset submission plus a minimal token-authorized operation result endpoint; no unauthenticated account enumeration.",
+    "Account-admin list/grant/revoke UI and API protected by the same capability.",
+    "Separate workspace-member versus global-account suspend/delete controls; make the affected scope visible.",
+    "Lazy public setup page outside Authenticated; remove/redact fragment before monitoring starts, handle pending and recoverable failures without reissuing credentials."
+  ],
+  "bootstrap_and_configuration": [
+    "Use an explicit one-time initialization command to designate the first account administrator and prepare a stable identity mapping. For an existing installation preserve the selected administrator User.id; for a fresh installation use existing team/user provisioning contracts.",
+    "Bootstrap must not rely on a disposable staticPasswords overlay or a random identity that is later replaced. Do not temporarily open public registration.",
+    "Retain setup/reset defaults of 72/24 hours, standardize on *_TTL_HOURS, and validate configuration at startup.",
+    "Use staticClients.secretEnv rather than a literal ${...} placeholder; use a dedicated database owner/schema permission and exact matching URL/callback/certificate hosts.",
+    "Bind development gRPC to loopback and production gRPC to a private network; use mTLS and restrictive private-key permissions.",
+    "Copy vendored proto assets in production builds; use generated protobuf types to avoid broad runtime casts; keep version/license attribution with vendored assets."
+  ],
+  "compatibility_and_rollback": [
+    "Feature-disabled deployments retain existing login and membership behavior.",
+    "Additive migrations and nullable bindings allow staged rollout. Audit before switching existing users; retain a verified recovery path until cutover is complete.",
+    "Rollback must not delete shared identities or credentials. Restore a verified previous login path before disabling the plugin; do not silently bypass inactive-account checks.",
+    "Global admin and ordinary workspace permissions remain independent even when they belong to the same person."
+  ],
+  "known_limits": [
+    "No supported cross-application session invalidation in v1.",
+    "Dex and Outline cannot share an atomic transaction; recovery is explicit and eventually consistent.",
+    "Dex native authentication does not enforce Outline-managed suspension until a future provider-wide enforcement mechanism is designed.",
+    "Broad product tests and live Dex interoperability remain implementation-stage validation, not completed planning evidence."
+  ]
+}

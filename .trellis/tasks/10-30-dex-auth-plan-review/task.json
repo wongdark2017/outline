@@ -1,0 +1,50 @@
+{
+  "id": "dex-auth-plan-review",
+  "name": "dex-auth-plan-review",
+  "title": "Evaluate Dex authentication and development plans",
+  "description": "Review DEX_AUTH_PLAN.md and DEX_DEV_GUIDE.md against the current Outline implementation and identify feasibility, blockers, and validation steps.",
+  "status": "planning",
+  "dev_type": "research",
+  "scope": "auth",
+  "package": null,
+  "priority": "P2",
+  "creator": "chengqi.dev",
+  "assignee": "chengqi.dev",
+  "createdAt": "2026-10-30",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "dev-main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "docs/DEX_AUTH_PLAN.md",
+    "docs/DEX_DEV_GUIDE.md",
+    "plugins/oidc/server/auth/oidc.ts"
+  ],
+  "notes": "Both source plans were evaluated and scope was refined with the user. Final planning is in requirements.json, design.json and implementation.json; assessment.json retains review evidence and explicit decisions. JSON replaces Markdown artifacts under the user no-new-Markdown instruction. Await final plan review before task start; no product implementation yet.",
+  "meta": {
+    "planning_artifact": "assessment.json",
+    "assessment_status": "completed_with_required_revisions",
+    "email_changes_v1": "unsupported",
+    "password_reset_outline_sessions": "invalidate_all",
+    "identity_provider_scope": "unified_identity_design_outline_only_initial_client",
+    "global_account_administration": "inside_outline",
+    "global_account_administrator_authorization": "explicit_designation_separate_from_workspace_admin",
+    "first_release_applications": [
+      "Outline"
+    ],
+    "account_administrator_grant_management": "outline_ui_with_bootstrap_and_last_usable_admin_protection",
+    "planning_artifacts": [
+      "requirements.json",
+      "design.json",
+      "implementation.json",
+      "assessment.json"
+    ],
+    "planning_status": "awaiting_final_user_review",
+    "implementation_authorized": false
+  }
+}

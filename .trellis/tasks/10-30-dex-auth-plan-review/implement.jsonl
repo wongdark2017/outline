@@ -1,0 +1,6 @@
+{"file": "AGENTS.md", "reason": "Project contracts for TypeScript, authentication, transactions, event handling, tests and no new Markdown files."}
+{"file": ".trellis/tasks/10-30-dex-auth-plan-review/requirements.json", "reason": "Converged user requirements, accepted scope and observable acceptance criteria."}
+{"file": ".trellis/tasks/10-30-dex-auth-plan-review/design.json", "reason": "Unified identity, capability, credential-state and recovery contracts."}
+{"file": ".trellis/tasks/10-30-dex-auth-plan-review/implementation.json", "reason": "Ordered implementation dependencies, verification gates and rollback points."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Trace identity and credential-state contracts through UI, API, database, workers and OIDC."}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse existing authorization, invitation, session revocation and plugin integration paths."}

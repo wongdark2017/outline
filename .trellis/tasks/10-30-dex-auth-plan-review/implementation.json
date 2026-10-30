@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "status": "awaiting_user_approval",
+  "task_structure": "One cohesive feature task with ordered integration gates. Use scoped implement/check sub-agents after approval; no separate child task is necessary before independently releasable deliverables exist.",
+  "preconditions": [
+    "User explicitly approves the final planning summary.",
+    "Keep task status planning until approval; no product code changes in this planning turn.",
+    "Preserve all existing workspace edits and inspect affected-file changes before implementation.",
+    "Use the JSON requirements/design as authoritative planning artifacts; do not create Markdown files."
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Persistence and authorization foundation",
+      "requirements": [
+        "R1",
+        "R2",
+        "R3",
+        "R8",
+        "R9"
+      ],
+      "work": [
+        "Add additive identity, grant, credential-operation persistence and nullable User binding with indexes/constraints.",
+        "Implement current-capability checks and consistent transaction lock order for last-usable-admin protection.",
+        "Guard managed email changes and separate local membership operations from global account lifecycle."
+      ],
+      "affected": [
+        "server/models/",
+        "server/models/index.ts",
+        "server/migrations/",
+        "server/policies/",
+        "server/routes/api/users/",
+        "server/commands/",
+        "server/test/factories.ts",
+        "server/routes/api/teams/",
+        "server/storage/LockHelper.ts"
+      ],
+      "gate": [
+        "Persistence reload tests preserve old User.id and memberships.",
+        "Non-admin/member-admin/API-key/OAuth denial tests pass.",
+        "Concurrent grant revoke and user suspension/deletion preserve a usable administrator."
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Dex connection, mapping and credential recovery",
+      "requirements": [
+        "R1",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R9"
+      ],
+      "depends_on": [
+        "P1"
+      ],
+      "work": [
+        "Add plugin environment, generated gRPC types, proto build copy and mTLS client.",
+        "Implement stable identity binding, setup/reset issuance and durable credential-operation state transitions.",
+        "Reuse target-user session rotation and users.signout; implement post-commit recovery scheduling.",
+        "Integrate managed provider identity-state checks and suppress account-lifecycle emails/credential logs."
+      ],
+      "affected": [
+        "plugins/dex/server/",
+        "plugins/oidc/server/auth/oidcRouter.ts",
+        "server/commands/userInviter.ts",
+        "server/commands/userProvisioner.ts",
+        "server/middlewares/authentication.ts",
+        "server/routes/api/auth/",
+        "server/queues/",
+        "build.js",
+        "package.json",
+        "yarn.lock"
+      ],
+      "gate": [
+        "Reproduce and prevent obsolete-link revival, double redemption and identity-overwrite conflicts.",
+        "Inject remote timeout/partial success and local transaction/queue failure; verify recoverability.",
+        "Reset invalidates every linked Outline session, preserves unrelated identities and non-session credentials."
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Management and setup user interfaces",
+      "requirements": [
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R8",
+        "R9",
+        "R10"
+      ],
+      "depends_on": [
+        "P1",
+        "P2"
+      ],
+      "work": [
+        "Add account-admin-only management and grant/revoke screens using server capabilities.",
+        "Add safe setup/reset link display, public password page and recovery status.",
+        "Add read-only migration status and explicit batch reissue; distinguish member and identity operations.",
+        "Remove/redact setup fragments before analytics initialization and suppress managed email-change controls."
+      ],
+      "affected": [
+        "plugins/dex/client/",
+        "app/actions/definitions/users.tsx",
+        "app/hooks/useUserMenuActions.tsx",
+        "app/routes/index.tsx",
+        "app/index.tsx",
+        "app/utils/sentry.ts",
+        "app/models/",
+        "app/stores/",
+        "vite.config.ts"
+      ],
+      "gate": [
+        "Ordinary workspace administrators cannot see or invoke global management.",
+        "Status refresh never invalidates issued links.",
+        "Browser tests cover expired/reused/pending links, grant revocation, last-admin errors and absence of credentials in monitoring."
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Bootstrap, integration and release verification",
+      "requirements": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10"
+      ],
+      "depends_on": [
+        "P1",
+        "P2",
+        "P3"
+      ],
+      "work": [
+        "Add deterministic initialization with stable existing-user mapping, development Dex configuration and corrected production configuration examples.",
+        "Validate fresh installation and existing-workspace migration with pinned Dex.",
+        "Verify production builds include proto/templates as needed and run targeted tests plus required lint/type checks.",
+        "Prepare staged rollout/recovery instructions in the existing task JSON artifacts; do not deploy without later authorization."
+      ],
+      "affected": [
+        "plugins/dex/server/scripts/",
+        "dev/dex/",
+        "docker-compose.yml",
+        ".env.sample",
+        ".env.development",
+        ".gitignore",
+        "plugins/dex/**/*.test.ts"
+      ],
+      "gate": [
+        "Actual OIDC login, setup, reset, suspend/reactivate and administrator grant/revoke work against pinned Dex.",
+        "Existing users retain identity and permissions; no lifecycle mail is queued/sent.",
+        "Recovery admin remains usable; rollback does not delete identities.",
+        "Production build and required code-quality checks pass."
+      ]
+    }
+  ],
+  "validation_commands": [
+    "yarn test plugins/dex",
+    "yarn test plugins/oidc/server/auth/oidc.test.ts",
+    "yarn test server/commands/userInviter.test.ts server/commands/userProvisioner.test.ts",
+    "yarn lint",
+    "yarn tsc --noEmit",
+    "yarn format:check",
+    "yarn build"
+  ],
+  "validation_notes": [
+    "Confirm each targeted test path exists when implementation begins; add meaningful collocated tests for new models/commands.",
+    "Server test files using vi.mock or vi.resetModules require // @vitest-isolate true; avoid late mocks of plugin modules preloaded by setup.",
+    "Run tests against isolated test services; never run reset/migration commands against shared databases without the appropriate deployment context.",
+    "Do not repeat broad checks after they pass unless new changes or failures justify it."
+  ],
+  "review_gates": [
+    "Independent Trellis check after each completed implementation slice.",
+    "Full requirement-to-acceptance traceability before reporting completion.",
+    "Re-review planning if implementation requires changing accepted user behavior."
+  ],
+  "rollback_points": [
+    "Additive schema before feature enablement",
+    "Pilot administrator and identity binding before account migration",
+    "Validated recovery login before disabling existing providers"
+  ],
+  "not_done": [
+    "No product implementation",
+    "No dependency installation",
+    "No database migration",
+    "No live Dex startup or browser integration test",
+    "No production deployment"
+  ]
+}

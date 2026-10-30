@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "status": "ready_for_review",
+  "goal": "Deliver email-free, administrator-managed unified identities through an Outline management interface, with Dex providing OIDC authentication and Outline as the only initial application.",
+  "value": "People can receive a private one-time link, set their own password, and access Outline without SMTP; designated account administrators manage identities and their own administrator grants without conflating those privileges with workspace content access.",
+  "source_of_truth": "User decisions in assessment.json supersede contradictory sections of the two supplied documents. These JSON planning documents replace Markdown planning artifacts to honor the user instruction prohibiting new Markdown files.",
+  "confirmed_facts": [
+    {
+      "fact": "Outline already supports OIDC discovery and PKCE; account management can use existing plugin APIs, processors, tasks and settings hooks.",
+      "evidence": [
+        "plugins/oidc/server/auth/oidc.ts:36",
+        "server/utils/PluginManager.ts:34",
+        "app/utils/PluginManager.ts:14"
+      ]
+    },
+    {
+      "fact": "Outline session revocation uses target-user jwtSecret rotation and users.signout; realtime disconnection is asynchronous.",
+      "evidence": [
+        "server/models/User.ts:619",
+        "server/routes/api/auth/auth.ts:186",
+        "server/models/Event.ts:80"
+      ]
+    },
+    {
+      "fact": "Dex local-password administration has no enabled/disabled flag; v1 identity suspension must be enforced in the only connected application, Outline.",
+      "evidence": [
+        "https://raw.githubusercontent.com/dexidp/dex/v2.46.1/api/v2/api.proto"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "R1",
+      "requirement": "Use independent, stable global identities and explicit Outline user bindings. Integrate only Outline initially; preserve a path to independent OIDC clients later.",
+      "acceptance": [
+        "Existing Outline users retain their User.id, content attribution and permissions during migration.",
+        "Workspace member removal does not implicitly delete the shared Dex identity."
+      ]
+    },
+    {
+      "id": "R2",
+      "requirement": "Provide global account management inside Outline only to designated account administrators, separate from workspace roles.",
+      "acceptance": [
+        "Ordinary members and workspace admins without the capability cannot view or invoke global-account management.",
+        "API-key and OAuth authentication cannot generate password setup/reset links or change administrator grants.",
+        "Account-administrator capability alone does not grant access to other workspace content or invitation rights."
+      ]
+    },
+    {
+      "id": "R3",
+      "requirement": "Support UI grant/revoke of account-administrator capability, bootstrap the first administrator explicitly, and protect the last usable administrator.",
+      "acceptance": [
+        "Authorized account administrators can grant/revoke capability with an audit event.",
+        "Direct API calls and concurrent revocation/suspension/deletion cannot remove the final usable administrator.",
+        "Revocation is enforced by the server on subsequent protected requests without waiting for a new login.",
+        "An administrator grant for an account that has not completed credential setup does not count as the last usable administrator."
+      ]
+    },
+    {
+      "id": "R4",
+      "requirement": "Create or bind accounts without sending lifecycle emails; deliver setup/reset links privately through administrators.",
+      "acceptance": [
+        "Account creation, invitation acceptance and password reset send no lifecycle mail even when SMTP is configured.",
+        "No login token, setup/reset token, plaintext password or bcrypt hash appears in application logs or events.",
+        "Existing credentials or conflicting identities are never silently overwritten because an email matches."
+      ]
+    },
+    {
+      "id": "R5",
+      "requirement": "Provide single-use setup links valid for 72 hours and reset links valid for 24 hours by default, with validated configurable lifetimes.",
+      "acceptance": [
+        "Expired, revoked, used and superseded links cannot mutate credentials.",
+        "Password validation failures leave an unclaimed valid link usable.",
+        "Concurrent redemption permits one operation; a late failed request cannot revive an obsolete link.",
+        "Setup and reset follow distinct permitted account states."
+      ]
+    },
+    {
+      "id": "R6",
+      "requirement": "After successful password reset invalidate all prior Outline sessions for every linked Outline user of the affected identity.",
+      "acceptance": [
+        "Old session and collaboration tokens fail after local revocation commits.",
+        "Existing realtime connections are disconnected by the existing users.signout event pipeline.",
+        "Other identities are unaffected; API keys, OAuth authorizations and passkey registrations are preserved.",
+        "A reset is not reported complete while required local session revocation is pending."
+      ]
+    },
+    {
+      "id": "R7",
+      "requirement": "Make credential changes recoverable across Dex and Outline failures without storing plaintext passwords.",
+      "acceptance": [
+        "Known failures before dispatch, remote outcomes that are unknown, and confirmed writes are distinguishable.",
+        "Unknown or partially completed operations remain visible and recoverable; newer credential writes do not run concurrently.",
+        "Recovery never deletes/recreates a valid identity as the normal reset mechanism."
+      ]
+    },
+    {
+      "id": "R8",
+      "requirement": "Do not support email changes for managed identities in the first release.",
+      "acceptance": [
+        "Both UI and API reject managed-account email changes, including development/SMTP-enabled paths.",
+        "Deletion and recreation is not presented as an email-change workflow."
+      ]
+    },
+    {
+      "id": "R9",
+      "requirement": "Keep identity status separate from Outline membership status and enforce suspended identity access restrictions in Outline.",
+      "acceptance": [
+        "Identity suspension blocks Outline login and authenticated access and initiates session revocation.",
+        "Reactivation preserves the identity and password and does not undo an independent workspace-member suspension.",
+        "Workspace member suspension/deletion never implicitly suspends/deletes the unified identity."
+      ]
+    },
+    {
+      "id": "R10",
+      "requirement": "Expose read-only account/setup progress and explicit migration actions.",
+      "acceptance": [
+        "Viewing or refreshing status does not create or invalidate links.",
+        "Bulk link creation/reissue is an explicit authorized operation; generated links are not later retrievable.",
+        "The first administrator can complete setup, login and recovery before old login paths are disabled."
+      ]
+    }
+  ],
+  "out_of_scope": [
+    "Other application integrations and cross-application logout",
+    "Email changes",
+    "Public registration and email-based self-service password reset",
+    "MFA and experimental Dex sessions",
+    "A standalone identity-management application",
+    "A general multi-application authorization/RBAC platform",
+    "Immediate production deployment or retiring an existing login path during development"
+  ],
+  "blocking_product_questions": [],
+  "approval": {
+    "implementation_authorized": false,
+    "required_next_step": "Present this final planning summary; wait for explicit approval before starting implementation."
+  }
+}
